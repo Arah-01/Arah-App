@@ -10,6 +10,7 @@ class UserModel {
   final String? photoUrl;
   final String githubUrl;
   final String linkedinUrl;
+  final String country;
   final bool isProfilePublic;
   //newly added field
   final String sellercategory;
@@ -36,6 +37,7 @@ class UserModel {
     this.photoUrl,
     this.githubUrl = '',
     this.linkedinUrl = '',
+    this.country = '',
     this.isProfilePublic = true,
     //Default values for newly added fields
     this.sellercategory = '',
@@ -64,6 +66,7 @@ class UserModel {
       photoUrl: map['photoUrl'],
       githubUrl: map['githubUrl'] ?? '',
       linkedinUrl: map['linkedinUrl'] ?? '',
+      country: map['country'] ?? '',
       isProfilePublic: map['isProfilePublic'] ?? true,
       // Newly added fields
       sellercategory: map['sellercategory'] ?? 'short_term',
@@ -92,6 +95,7 @@ class UserModel {
       'photoUrl': photoUrl,
       'githubUrl': githubUrl,
       'linkedinUrl': linkedinUrl,
+      'country': country,
       'isProfilePublic': isProfilePublic,
       // Newly added fields
       'sellercategory': sellercategory,
@@ -109,6 +113,7 @@ class UserModel {
   }
 
   UserModel copyWith({
+    String? country,
     String? name,
     String? bio,
     String? experienceLevel,
@@ -133,6 +138,7 @@ class UserModel {
       email: email,
       role: role,
       name: name ?? this.name,
+      country: country ?? this.country,
       bio: bio ?? this.bio,
       experienceLevel: experienceLevel ?? this.experienceLevel,
       skills: skills ?? this.skills,
@@ -151,5 +157,6 @@ class UserModel {
       AccountStatus: AccountStatus ?? this.AccountStatus,
       suspensionEndDate: suspensionEndDate ?? this.suspensionEndDate,
     );
+
   }
 }
