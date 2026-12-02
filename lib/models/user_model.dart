@@ -31,6 +31,8 @@ class UserModel {
   final String collegeName;
   final String experienceLevel;
   final List<String> skills;
+  final String sellerCategory;
+  final bool isAvailable;
   
   final String? photoUrl;
   final String githubUrl;
@@ -46,6 +48,7 @@ class UserModel {
   final bool isCollegeIdVerified;
   final bool isGithubVerified;
   final bool isLinkedinVerified;
+  final String verificationStatus; // "Pending", "Verified", "Rejected"
 
   // ── System-generated (read-only; written only by UserStatsService /
   //    backend aggregation — never by any user-facing form) ───────────────
@@ -55,6 +58,15 @@ class UserModel {
   final int trustScore; // 0-100, computed — see UserStatsService
   final double? avgCompletionTimeMinutes; // null = not enough data yet
   final double? responseRate; // 0-1, null = not enough data yet
+  final List<String> uniqueBuyerIds; // unique buyers for this seller (for Smart Matching)
+  final List<String> positiveReviewBuyerIds; // unique buyers who left positive reviews for this seller (for Smart Matching)
+  final int positiveReviewCount; // number of positive reviews received by this seller (for Smart Matching)
+  final bool isLongtermEligible; // true if the seller is eligible for long-term matching (for Smart Matching)
+  final bool isLongTermPaused; // true if the seller has paused long-term matching (for Smart Matching)
+  final String accountStatus; // "Active", "Suspended", "Deactivated" (for Smart Matching)
+  final String? suspensionReason; // reason for suspension (for Smart Matching)
+  final DateTime? suspendedUntil; // end date of suspension (for Smart Matching)
+  final String appealStatus; // "None", "Pending", "Approved", "Rejected" (for Smart Matching)
 
   UserModel({
     required this.id,
@@ -68,6 +80,8 @@ class UserModel {
     this.dateOfBirth,
     this.experienceLevel = 'Beginner',
     this.skills = const [],
+    this.sellerCategory = 'short_term', // default to short-term
+    this.isAvailable = true, // default to available
     this.photoUrl,
     this.githubUrl = '',
     this.linkedinUrl = '',
@@ -77,12 +91,22 @@ class UserModel {
     this.isCollegeIdVerified = false,
     this.isGithubVerified = false,
     this.isLinkedinVerified = false,
+    this.verificationStatus = 'not_verified', // default to not verified
     this.tasksCompleted = 0,
+    this.uniqueBuyerIds = const [],
+    this.positiveReviewBuyerIds = const [],
+    this.positiveReviewCount = 0,
     this.avgRating = 0.0,
     this.ratingCount = 0,
     this.trustScore = 0,
     this.avgCompletionTimeMinutes,
     this.responseRate,
+    this.isLongtermEligible = false,
+    this.isLongTermPaused = false,
+    this.accountStatus = 'Active',
+    this.suspensionReason,
+    this.suspendedUntil,
+    this.appealStatus = 'None',
   });
 
   // ── Derived, read-only values ────────────────────────────────────────────
@@ -109,7 +133,12 @@ class UserModel {
   bool get isVerified =>
       isCollegeIdVerified && (isGithubVerified || isLinkedinVerified);
 
+  bool isSuspended() => 
+        accountStatus == 'Suspended' &&
+        (suspendedUntil == null || suspendedUntil!.isAfter(DateTime.now()));
+
   factory UserModel.fromMap(Map<String, dynamic> map, String id) {
+    final parsedPositiveIds = List<String>.from(map['positiveReviewBuyerIds'] ?? []);
     return UserModel(
       id: id,
       name: map['name'] ?? '',
@@ -122,6 +151,8 @@ class UserModel {
       dateOfBirth: _parseDate(map['dateOfBirth']),
       experienceLevel: map['experienceLevel'] ?? 'Beginner',
       skills: List<String>.from(map['skills'] ?? []),
+      sellerCategory: map['sellerCategory'] ?? 'short_term',
+      isAvailable: map['isAvailable'] ?? true,
       photoUrl: map['photoUrl'],
       githubUrl: map['githubUrl'] ?? '',
       linkedinUrl: map['linkedinUrl'] ?? '',
@@ -131,13 +162,23 @@ class UserModel {
       isCollegeIdVerified: map['isCollegeIdVerified'] ?? false,
       isGithubVerified: map['isGithubVerified'] ?? false,
       isLinkedinVerified: map['isLinkedinVerified'] ?? false,
-      tasksCompleted: (map['tasksCompleted'] ?? 0) as int,
+      tasksCompleted:((map['tasksCompleted'] ?? 
+           map['completedshortTermTasks'] ?? 0) as num).toInt(),
+      uniqueBuyerIds: List<String>.from(map['uniqueBuyerIds'] ?? []),
+      positiveReviewBuyerIds: parsedPositiveIds,
+      positiveReviewCount: (map['positiveReviewCount'] ?? parsedPositiveIds.length).toInt(),
       avgRating: ((map['avgRating'] ?? 0.0) as num).toDouble(),
-      ratingCount: (map['ratingCount'] ?? 0) as int,
-      trustScore: (map['trustScore'] ?? 0) as int,
+      ratingCount: ((map['ratingCount'] ?? 0) as num).toInt(),
+      trustScore: ((map['trustScore'] ?? 0) as num).toInt(),
       avgCompletionTimeMinutes:
           (map['avgCompletionTimeMinutes'] as num?)?.toDouble(),
       responseRate: (map['responseRate'] as num?)?.toDouble(),
+      isLongtermEligible: map['isLongtermEligible'] ?? false,
+      isLongTermPaused: map['isLongTermPaused'] ?? false,
+      accountStatus: map['accountStatus'] ?? 'Active',
+      suspensionReason: map['suspensionReason'],
+      suspendedUntil: _parseDate(map['suspendedUntil']),
+      appealStatus: map['appealStatus'] ?? 'None',
     );
   }
 
@@ -165,6 +206,8 @@ class UserModel {
           dateOfBirth != null ? Timestamp.fromDate(dateOfBirth!) : null,
       'experienceLevel': experienceLevel,
       'skills': skills,
+      'sellerCategory': sellerCategory,
+      'isAvailable': isAvailable,
       'photoUrl': photoUrl,
       'githubUrl': githubUrl,
       'linkedinUrl': linkedinUrl,
@@ -174,12 +217,23 @@ class UserModel {
       'isCollegeIdVerified': isCollegeIdVerified,
       'isGithubVerified': isGithubVerified,
       'isLinkedinVerified': isLinkedinVerified,
+      'verificationStatus': verificationStatus,
       'tasksCompleted': tasksCompleted,
+      'uniqueBuyerIds': uniqueBuyerIds,
+      'positiveReviewBuyerIds': positiveReviewBuyerIds,
+      'positiveReviewCount': positiveReviewCount,
       'avgRating': avgRating,
       'ratingCount': ratingCount,
       'trustScore': trustScore,
       'avgCompletionTimeMinutes': avgCompletionTimeMinutes,
       'responseRate': responseRate,
+      'isLongtermEligible': isLongtermEligible,
+      'isLongTermPaused': isLongTermPaused,
+      'accountStatus': accountStatus,
+      'suspensionReason': suspensionReason,
+      'suspendedUntil': 
+          suspendedUntil != null ? Timestamp.fromDate(suspendedUntil!) : null,
+      'appealStatus': appealStatus,
     };
   }
 
@@ -193,6 +247,8 @@ class UserModel {
     DateTime? dateOfBirth,
     String? experienceLevel,
     List<String>? skills,
+    String? sellerCategory,
+    bool? isAvailable,
     String? photoUrl,
     String? githubUrl,
     String? linkedinUrl,
@@ -202,12 +258,22 @@ class UserModel {
     bool? isCollegeIdVerified,
     bool? isGithubVerified,
     bool? isLinkedinVerified,
+    String? verificationStatus,
     int? tasksCompleted,
+    List<String>? uniqueBuyerIds,
+    List<String>? positiveReviewBuyerIds,
+    int? positiveReviewCount,
     double? avgRating,
     int? ratingCount,
     int? trustScore,
     double? avgCompletionTimeMinutes,
     double? responseRate,
+    bool? isLongtermEligible,
+    bool? isLongTermPaused,
+    String? accountStatus,
+    String? suspensionReason,
+    DateTime? suspendedUntil,
+    String? appealStatus,
   }) {
     return UserModel(
       id: id,
@@ -223,6 +289,8 @@ class UserModel {
       dateOfBirth: dateOfBirth ?? this.dateOfBirth,
       experienceLevel: experienceLevel ?? this.experienceLevel,
       skills: skills ?? this.skills,
+      sellerCategory: sellerCategory ?? this.sellerCategory,
+      isAvailable: isAvailable ?? this.isAvailable,
       photoUrl: photoUrl ?? this.photoUrl,
       githubUrl: githubUrl ?? this.githubUrl,
       linkedinUrl: linkedinUrl ?? this.linkedinUrl,
@@ -232,13 +300,23 @@ class UserModel {
       isCollegeIdVerified: isCollegeIdVerified ?? this.isCollegeIdVerified,
       isGithubVerified: isGithubVerified ?? this.isGithubVerified,
       isLinkedinVerified: isLinkedinVerified ?? this.isLinkedinVerified,
+      verificationStatus: verificationStatus ?? this.verificationStatus,
       tasksCompleted: tasksCompleted ?? this.tasksCompleted,
+      uniqueBuyerIds: uniqueBuyerIds ?? this.uniqueBuyerIds,
+      positiveReviewBuyerIds: positiveReviewBuyerIds ?? this.positiveReviewBuyerIds,
+      positiveReviewCount: positiveReviewCount ?? this.positiveReviewCount,
       avgRating: avgRating ?? this.avgRating,
       ratingCount: ratingCount ?? this.ratingCount,
       trustScore: trustScore ?? this.trustScore,
       avgCompletionTimeMinutes:
           avgCompletionTimeMinutes ?? this.avgCompletionTimeMinutes,
       responseRate: responseRate ?? this.responseRate,
+      isLongtermEligible: isLongtermEligible ?? this.isLongtermEligible,
+      isLongTermPaused: isLongTermPaused ?? this.isLongTermPaused,
+      accountStatus: accountStatus ?? this.accountStatus,
+      suspensionReason: suspensionReason ?? this.suspensionReason,
+      suspendedUntil: suspendedUntil ?? this.suspendedUntil,
+      appealStatus: appealStatus ?? this.appealStatus,
     );
   }
 }
