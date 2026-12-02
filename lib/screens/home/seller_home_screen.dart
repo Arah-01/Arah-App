@@ -5,6 +5,12 @@ import '../../app/widgets/bottom_nav_bar.dart';
 import '../../app/widgets/smart_match_icon.dart';
 import '../../provider/home_provider.dart';
 import '../../provider/user_provider.dart';
+import '../../utils/seller_rules.dart';
+import '../../utils/task_filter.dart';
+import '../../app/widgets/task_filter_sheet.dart';
+import '../../app/widgets/load_error_view.dart';
+import '../../app/widgets/user_search_results.dart';
+import '../../provider/user_search_controller.dart';
 import '../../models/user_model.dart';
 import '../notifications/notifications_screen.dart';
 import '../matching/smart_matches_screen.dart';
@@ -28,8 +34,18 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
   String _selectedCategory = 'All';
   String? _selectedSubCategory;
   String _searchQuery = '';
+  double? _minBudget;
   double? _maxBudget;
-  List<UserModel> _users = [];
+  String? _selectedSkill;
+  final UserSearchController _userSearch = UserSearchController();
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _userSearch.dispose();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,29 +58,21 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final colorScheme = theme.colorScheme;
 
-    // Filter from the real Firestore tasks (already excludes own tasks)
-    List<TaskModel> tasks = homeProvider.allTasks
-        .where((t) => !userProvider.isUserBlocked(t.buyerId))
-        .toList();
-    if (_selectedCategory != 'All') {
-      tasks = tasks.where((t) => t.category == _selectedCategory).toList();
-
-      if (_selectedSubCategory != null) {
-        tasks = tasks
-            .where((t) => t.subCategory == _selectedSubCategory)
-            .toList();
-      }
-    }
-
-    if (_searchQuery.isNotEmpty) {
-      final query = _searchQuery.toLowerCase();
-
-      tasks = tasks.where((t) {
-        return t.title.toLowerCase().contains(query) ||
-            t.buyerName.toLowerCase().contains(query) ||
-            t.tags.any((tag) => tag.toLowerCase().contains(query));
-      }).toList();
-    }
+    // Filter from the real Firestore tasks (already excludes own tasks).
+    // Same TaskFilter as the Buyer screen, so search + category + price +
+    // skill all combine consistently (the old local budget value here was
+    // never actually applied).
+    final filter = TaskFilter(
+      query: _searchQuery,
+      category: _selectedCategory,
+      subCategory: _selectedSubCategory,
+      minPrice: _minBudget,
+      maxPrice: _maxBudget,
+      skill: _selectedSkill,
+    );
+    final List<TaskModel> tasks = filter.apply(
+      homeProvider.allTasks.where((t) => !userProvider.isUserBlocked(t.buyerId)),
+    );
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -208,27 +216,16 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
                 color: Theme.of(context).cardColor,
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                 child: TextField(
-                  onChanged: (value) async {
+                  controller: _searchCtrl,
+                  onChanged: (value) {
                     setState(() {
                       _searchQuery = value;
                     });
-
-                    if (value.trim().isNotEmpty) {
-                      final blockedIds =
-                          context.read<UserProvider>().blockedUserIds;
-                      final users = await FirestoreService().searchUsers(
-                        value.trim(),
-                      );
-                      setState(() {
-                        _users = users
-                            .where((u) => !blockedIds.contains(u.id))
-                            .toList();
-                      });
-                    } else {
-                      setState(() {
-                        _users.clear();
-                      });
-                    }
+                    final up = context.read<UserProvider>();
+                    _userSearch.onQueryChanged(
+                      value,
+                      excludeIds: {up.uid, ...up.blockedUserIds},
+                    );
                   },
 
                   decoration: InputDecoration(
@@ -248,9 +245,10 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
                               color: Theme.of(context).hintColor,
                             ),
                             onPressed: () {
+                              _searchCtrl.clear();
+                              _userSearch.clear();
                               setState(() {
                                 _searchQuery = '';
-                                _users.clear();
                               });
                             },
                           )
@@ -266,26 +264,7 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
                 ),
               ),
 
-              if (_users.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 16),
-                  color: Theme.of(context).cardColor,
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: _users.length,
-                    itemBuilder: (context, index) {
-                      final user = _users[index];
-
-                      return ListTile(
-                        leading: CircleAvatar(
-                          child: Text(user.name[0].toUpperCase()),
-                        ),
-                        title: Text(user.name),
-                        subtitle: Text(user.role),
-                      );
-                    },
-                  ),
-                ),
+              UserSearchResults(controller: _userSearch),
 
               // Category filter
               Container(
@@ -360,6 +339,13 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
                           color: theme.colorScheme.primary,
                         ),
                       )
+                    : homeProvider.hasLoadError && tasks.isEmpty
+                    ? LoadErrorView(
+                        onRetry: () => context
+                            .read<HomeProvider>()
+                            .subscribeToOpenTasks(
+                                excludeUserId: context.read<UserProvider>().uid),
+                      )
                     : tasks.isEmpty
                     ? _buildEmptyState(context)
                     : RefreshIndicator(
@@ -389,85 +375,40 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
     );
   }
 
-  void _showBudgetModal(BuildContext context) {
-    final theme = Theme.of(context);
-    double currentBudget = _maxBudget ?? 5000;
+  int get _filterCount =>
+      TaskFilter(minPrice: _minBudget, maxPrice: _maxBudget, skill: _selectedSkill)
+          .sheetFilterCount;
 
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: theme.cardColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            return Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    "Set Maximum Budget",
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: theme.textTheme.bodyLarge?.color,
-                    ),
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  Text(
-                    "₹${currentBudget.toInt()}",
-                    style: TextStyle(
-                      fontSize: 20,
-                      color: theme.colorScheme.primary,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-
-                  Slider(
-                    value: currentBudget,
-                    min: 500,
-                    max: 50000,
-                    divisions: 99,
-                    activeColor: theme.colorScheme.primary,
-                    onChanged: (value) {
-                      setModalState(() {
-                        currentBudget = value;
-                      });
-                    },
-                  ),
-
-                  ElevatedButton(
-                    onPressed: () {
-                      setState(() {
-                        _maxBudget = currentBudget;
-                      });
-
-                      Navigator.pop(context);
-                    },
-                    child: const Text("Apply Filter"),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+  void _showFilters(BuildContext context) {
+    final hp = context.read<HomeProvider>();
+    final user = context.read<UserProvider>();
+    showTaskFilterSheet(
+      context,
+      minPrice: _minBudget,
+      maxPrice: _maxBudget,
+      skill: _selectedSkill,
+      skills: TaskFilter.availableSkills(hp.allTasks, extra: user.skills),
+      onApply: (min, max, skill) => setState(() {
+        _minBudget = min;
+        _maxBudget = max;
+        _selectedSkill = skill;
+      }),
     );
   }
 
   Widget _buildBudgetChip(BuildContext context) {
     final theme = Theme.of(context);
+    final active = _filterCount > 0;
+    final fg = active
+        ? AppTheme.colorsOf(context).chipSelectedText
+        : theme.textTheme.bodyMedium?.color;
     return GestureDetector(
-      onTap: () => _showBudgetModal(context),
+      onTap: () => _showFilters(context),
       child: Container(
         margin: const EdgeInsets.only(right: 8),
         padding: const EdgeInsets.symmetric(horizontal: 18),
         decoration: BoxDecoration(
-          color: _maxBudget != null
+          color: active
               ? AppTheme.colorsOf(context).chipSelectedBackground
               : theme.inputDecorationTheme.fillColor,
           borderRadius: BorderRadius.circular(20),
@@ -475,23 +416,23 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
         alignment: Alignment.center,
         child: Row(
           children: [
-            Icon(
-              Icons.filter_alt_outlined,
-              size: 16,
-              color: _maxBudget != null
-                  ? AppTheme.colorsOf(context).chipSelectedText
-                  : theme.textTheme.bodyMedium?.color,
-            ),
+            Icon(Icons.filter_alt_outlined, size: 16, color: fg),
             const SizedBox(width: 6),
             Text(
-              _maxBudget != null ? "Up to ₹${_maxBudget!.toInt()}" : "Budget",
-              style: TextStyle(
-                color: _maxBudget != null
-                    ? AppTheme.colorsOf(context).chipSelectedText
-                    : theme.textTheme.bodyMedium?.color,
-                fontWeight: FontWeight.w500,
-              ),
+              active ? "Filters ($_filterCount)" : "Filters",
+              style: TextStyle(color: fg, fontWeight: FontWeight.w500),
             ),
+            if (active) ...[
+              const SizedBox(width: 4),
+              GestureDetector(
+                onTap: () => setState(() {
+                  _minBudget = null;
+                  _maxBudget = null;
+                  _selectedSkill = null;
+                }),
+                child: Icon(Icons.close, size: 14, color: fg),
+              ),
+            ],
           ],
         ),
       ),
@@ -953,7 +894,16 @@ class _ModeToggle extends StatelessWidget {
           }),
           _toggleChip(context, 'Seller', !isBuyerMode, () async {
             if (isBuyerMode) {
-              await context.read<UserProvider>().switchMode('Seller');
+              try {
+                await context.read<UserProvider>().switchMode('Seller');
+              } on SellerRestrictionException catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(e.message)),
+                  );
+                }
+                return;
+              }
               final uid = context.read<UserProvider>().uid;
               context.read<HomeProvider>().subscribeToOpenTasks(
                 excludeUserId: uid,

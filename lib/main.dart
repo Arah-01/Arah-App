@@ -3,11 +3,11 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'app/theme/app_theme.dart';
+import 'app/theme/midnight_scope.dart';
+import 'app/theme/midnight_teal.dart';
 import 'provider/user_provider.dart';
 import 'provider/home_provider.dart';
 import 'dart:async';
-import 'provider/theme_provider.dart';
 import 'package:flutter/services.dart';
 import 'provider/order_provider.dart';
 import 'provider/notification_provider.dart';
@@ -19,6 +19,9 @@ import 'screens/onboarding/profile_setup_screen.dart';
 import 'screens/onboarding/role_selection_screen.dart';
 import 'firebase_options.dart';
 import 'package:arah_app/screens/auth/login_screen.dart';
+import 'screens/splash/splash_host.dart';
+import 'dev/setup_preview_gate.dart'; // PREVIEW (temporary)
+import 'app/widgets/brand/arah_ui.dart';
 
 
 void main() async {
@@ -39,7 +42,6 @@ void main() async {
   runApp(
 MultiProvider(
   providers: [
-    ChangeNotifierProvider(create: (_) => ThemeProvider()),
     ChangeNotifierProvider(create: (_) => UserProvider()),
     ChangeNotifierProvider(create: (_) => HomeProvider()),
     ChangeNotifierProvider(create: (_) => OrderProvider()),
@@ -57,45 +59,29 @@ class ArahApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final themeProvider = context.watch<ThemeProvider>();
-
     return MaterialApp(
       title: 'Arah',
-      
       debugShowCheckedModeBanner: false,
 
-      theme: AppTheme.lightTheme,
+      // Midnight Teal is the single application theme (no light/dark
+      // switching). Individual screens may still wrap themselves in
+      // MT.theme / MTScope.theme; those resolve to the same palette.
+      theme: MTScope.theme,
 
-      darkTheme: AppTheme.darkTheme,
+      builder: (context, child) {
+        SystemChrome.setSystemUIOverlayStyle(MT.overlay);
 
-      themeMode: themeProvider.isDarkMode ? ThemeMode.dark : ThemeMode.light,
+        return ScrollConfiguration(
+          behavior: const NoScrollbarBehavior(),
+          child: child!,
+        );
+      },
 
-builder: (context, child) {
-  final isDark = Theme.of(context).brightness == Brightness.dark;
-
-  SystemChrome.setSystemUIOverlayStyle(
-    SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness:
-          isDark ? Brightness.light : Brightness.dark,
-      statusBarBrightness:
-          isDark ? Brightness.dark : Brightness.light,
-
-      systemNavigationBarColor:
-          Theme.of(context).scaffoldBackgroundColor,
-      systemNavigationBarIconBrightness:
-          isDark ? Brightness.light : Brightness.dark,
-    ),
-  );
-
-  return ScrollConfiguration(
-    behavior: const NoScrollbarBehavior(),
-    child: child!,
-  );
-},
-
-home: const AuthGate(
-),
+// PREVIEW (temporary): `--dart-define=ARAH_PREVIEW=setup` opens Setup
+      // directly. Default (no flag) is the original Splash -> AuthGate flow.
+      home: const String.fromEnvironment('ARAH_PREVIEW') == 'setup'
+          ? const SetupPreviewGate()
+          : const ArahSplashHost(child: AuthGate()),
     );
   }
 }
@@ -173,9 +159,7 @@ class _LoggedOutGateState extends State<_LoggedOutGate> {
   @override
   Widget build(BuildContext context) {
     if (_hasSeenOnboarding == null) return const _LoadingScreen();
-    return _hasSeenOnboarding!
-        ? const LoginScreen()
-        : const RoleSelectionScreen();
+    return const RoleSelectionScreen();
   }
 }
 
@@ -261,6 +245,15 @@ class _UserLoaderState extends State<_UserLoader> {
       return;
     }
 
+    // A Seller/Both account that never finished Profile Setup has no date of
+    // birth, so the seller age rule has never been applied to it. Send it
+    // through setup instead of straight to the Seller home (otherwise
+    // relaunching the app would bypass the rule).
+    if (userProvider.needsAgeVerification) {
+      if (mounted) setState(() => _result = _LoadResult.needsProfileSetup);
+      return;
+    }
+
     final uid = widget.uid;
     context
     .read<NotificationProvider>()
@@ -269,7 +262,7 @@ class _UserLoaderState extends State<_UserLoader> {
     homeProvider.subscribeToOpenTasks(excludeUserId: uid);
 
     final orderProvider = context.read<OrderProvider>();
-    final mode = userProvider.currentMode;
+    final mode = userProvider.allowedMode;
     orderProvider.subscribeToOrders(uid, isSeller: mode == 'Seller');
 
     if (mounted) setState(() => _result = _LoadResult.ready);
@@ -284,9 +277,9 @@ class _UserLoaderState extends State<_UserLoader> {
       case _LoadResult.error:
         return _LoadErrorScreen(onRetry: _loadUser);
       case _LoadResult.needsProfileSetup:
-        return const ProfileSetupScreen();
+        return ProfileSetupScreen(role: context.read<UserProvider>().role);
       case _LoadResult.ready:
-        final mode = context.read<UserProvider>().currentMode;
+        final mode = context.read<UserProvider>().allowedMode;
         return mode == 'Seller'
             ? const SellerHomeScreen()
             : const BuyerHomeScreen();
@@ -303,42 +296,10 @@ class _LoadErrorScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppTheme.pureWhite,
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.cloud_off_rounded,
-                size: 48,
-                color: AppTheme.navyBlue,
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                "Couldn't load your profile",
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.navyBlue,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Check your connection and try again.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.blueGrey.shade400, fontSize: 13),
-              ),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                onPressed: () => onRetry(),
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return ArahErrorView(
+      title: "Couldn't load your profile",
+      message: 'Check your connection and try again.',
+      onRetry: () => onRetry(),
     );
   }
 }
@@ -347,14 +308,7 @@ class _LoadingScreen extends StatelessWidget {
   const _LoadingScreen();
 
   @override
-  Widget build(BuildContext context) {
-    return const Scaffold(
-      backgroundColor: AppTheme.pureWhite,
-      body: Center(
-        child: CircularProgressIndicator(color: AppTheme.arahPurple),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const ArahLoadingView();
 }
 
 // Custom behavior to hide scrollbars

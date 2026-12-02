@@ -1,32 +1,39 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:url_launcher/url_launcher.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_scope.dart';
+import '../../app/theme/midnight_teal.dart';
 import '../../app/widgets/bottom_nav_bar.dart';
-import 'package:flutter/services.dart';
+import '../../app/widgets/brand/arah_motion.dart';
+import '../../provider/order_provider.dart';
 import '../../provider/user_provider.dart';
-import 'settings_screen.dart';
-import 'profile_image_viewer.dart';
+import '../orders/my_orders_screen.dart';
 import 'edit_profile_screen.dart';
+import 'profile_image_viewer.dart';
+import 'settings_screen.dart';
 
-/// ARAH Profile screen — Sprint 2 redesign.
+/// ARAH Profile screen — Midnight Teal redesign.
 ///
-/// Section order (per the agreement with Disha Sharma):
-///   1. Header      — avatar, full name, username, verified badge,
-///                     experience level, bio, Edit Profile button
-///   2. Skills
-///   3. Statistics  — Trust Score, Response Rate, Avg. Completion Time,
-///                     Tasks Completed (ALL system-generated, read-only)
-///   4. Portfolio & Links
-///   5. Reviews
+/// UI only. Every value comes from the existing [UserProvider] /
+/// [OrderProvider] / the user's `ratings` subcollection, and a section is
+/// rendered only when it has something real to show:
 ///
-/// The old "Settings" section at the bottom of this screen has been
-/// removed — Settings already lives in the AppBar (gear icon) and having
-/// it twice was redundant with the new, more marketplace-like layout.
+///   1. Header   — avatar, name, @username, role, age · country, Edit Profile
+///   2. About    — bio
+///   3. Details  — college, experience level
+///   4. Skills
+///   5. Overview — completed / active orders, rating, trust score,
+///                 response rate, avg. completion time (system-generated)
+///   6. Links    — portfolio, GitHub, LinkedIn
+///   7. Reviews
+///
+/// Settings stays in the top bar. Editing, photo upload, image viewer and
+/// bottom-nav routing are the existing flows, unchanged.
 class UserProfileScreen extends StatefulWidget {
   final bool isSeller;
   const UserProfileScreen({super.key, this.isSeller = false});
@@ -36,67 +43,39 @@ class UserProfileScreen extends StatefulWidget {
 }
 
 class _UserProfileScreenState extends State<UserProfileScreen> {
+  static const int _reviewPreviewCount = 3;
+  static const double _hPad = 24;
+
+  bool _showAllReviews = false;
+
+  // Cached so rebuilds (provider updates) don't open a new Firestore
+  // listener every time.
+  String? _streamUid;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _ratingsStream;
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _ratingsFor(String uid) {
+    if (_ratingsStream == null || _streamUid != uid) {
+      _streamUid = uid;
+      _ratingsStream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('ratings')
+          .orderBy('createdAt', descending: true)
+          .snapshots();
+    }
+    return _ratingsStream!;
+  }
+
   @override
   void initState() {
     super.initState();
     // Refresh system-generated stats every time the Profile tab is opened.
-    // Cheap and safe to repeat — see UserStatsService.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<UserProvider>().loadStats();
+      if (mounted) context.read<UserProvider>().loadStats();
     });
   }
 
-  void _showPickerOptions(BuildContext context) {
-    final userProvider = context.read<UserProvider>();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Theme.of(context).cardColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) {
-        return SafeArea(
-          child: Wrap(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.photo_library),
-                title: const Text('Photo Gallery'),
-                onTap: () {
-                  userProvider.pickAndUploadImage(ImageSource.gallery);
-                  Navigator.of(context).pop();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_camera),
-                title: const Text('Camera'),
-                onTap: () {
-                  userProvider.pickAndUploadImage(ImageSource.camera);
-                  Navigator.of(context).pop();
-                },
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _openLink(String url) async {
-    if (url.isEmpty) return;
-    final uri = Uri.tryParse(
-      url.startsWith('http') ? url : 'https://$url',
-    );
-    if (uri == null) return;
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open link')),
-        );
-      }
-    }
-  }
+  // ─── Actions (existing flows) ──────────────────────────────────────────
 
   void _goToEditProfile(BuildContext context) {
     Navigator.push(
@@ -105,742 +84,966 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     );
   }
 
-  /// Formats minutes as a friendly duration, or a "not enough data" label
-  /// when the underlying stat hasn't been computed yet. Never a fake number.
-  String _formatCompletionTime(double? minutes) {
-    if (minutes == null) return '—';
-    if (minutes < 60) return '${minutes.round()}m';
-    final hours = minutes / 60;
-    if (hours < 24) return '${hours.toStringAsFixed(hours < 10 ? 1 : 0)}h';
-    return '${(hours / 24).toStringAsFixed(1)}d';
+  void _goToSettings(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+    );
   }
 
-  String _formatResponseRate(double? rate) {
-    if (rate == null) return '—';
-    return '${(rate * 100).round()}%';
+  void _goToOrders(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+          builder: (_) => MyOrdersScreen(isSeller: widget.isSeller)),
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final userProvider = context.watch<UserProvider>();
-      print("photo = ${userProvider.photoUrl}");
-  print("bio = ${userProvider.bio}");
-  print("skills = ${userProvider.skills}");
-  print("github = ${userProvider.githubUrl}");
-  print("badge = ${userProvider.showVerifiedBadge}");
-    final profileImage = userProvider.profileImageFile;
-    final userName = userProvider.name;
-    final username = userProvider.username;
-    final bio = userProvider.bio;
-    final age = userProvider.age;
-    final country = userProvider.country;
-    final photoUrl = userProvider.photoUrl;
-    final hasGithubLink = userProvider.githubUrl.isNotEmpty;
-    final hasLinkedinLink = userProvider.linkedinUrl.isNotEmpty;
-    final hasPortfolioLink = userProvider.portfolioUrl.isNotEmpty;
-
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        title: Text(
-          "Profile",
-          style: TextStyle(
-            color: Theme.of(context).textTheme.bodyLarge?.color,
-            fontWeight: FontWeight.bold,
-            fontSize: 22,
-          ),
-        ),
-        actions: [
-          // Settings lives here — intentionally not duplicated below.
-          IconButton(
-            icon: Icon(CupertinoIcons.gear_alt,
-                color: Theme.of(context).textTheme.bodyMedium?.color),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+  void _showPickerOptions(BuildContext context) {
+    final userProvider = context.read<UserProvider>();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MT.card,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _SheetTile(
+                  icon: Icons.photo_library_outlined,
+                  label: 'Photo gallery',
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    userProvider.pickAndUploadImage(ImageSource.gallery);
+                  },
+                ),
+                _SheetTile(
+                  icon: Icons.photo_camera_outlined,
+                  label: 'Camera',
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    userProvider.pickAndUploadImage(ImageSource.camera);
+                  },
+                ),
+              ],
             ),
           ),
-        ],
-      ),
-      bottomNavigationBar:
-          ArahBottomNavBar(currentIndex: 3, isSeller: widget.isSeller),
-      body: Container(
-  color: Theme.of(context).scaffoldBackgroundColor,
-  child: SafeArea(
-    child: SingleChildScrollView(
-    
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              
-              // ═══ 1. HEADER ═══════════════════════════════════════════
-        
-        
-_buildHeader(
-  context,
-  profileImage: profileImage,
-  photoUrl: photoUrl,
-  userName: userName,
-  username: username,
-  bio: bio,
-  isVerified: userProvider.showVerifiedBadge,
-  experienceLevel: userProvider.experienceLevel,
-  age: age,
-  country: country,
-),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 20.0, vertical: 24.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // ═══ 2. SKILLS ═══════════════════════════════════════
-                    Text(
-                      "Skills",
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Theme.of(context).textTheme.bodyLarge?.color,
-                        fontSize: 15,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (userProvider.skills.isEmpty)
-                      Text(
-                        "No skills added yet.",
-                        style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyMedium?.color,
-                            fontSize: 13),
-                      )
-                    else
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: userProvider.skills
-                            .map(
-                              (skill) => Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context).cardColor,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                      color: Theme.of(context).dividerColor),
-                                ),
-                                child: Text(
-                                  skill,
-                                  style: TextStyle(
-                                    color: Theme.of(context).textTheme.bodyMedium?.color,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            )
-                            .toList(),
-                      ),
+        );
+      },
+    );
+  }
 
-                    const SizedBox(height: 32),
-
-                    // ═══ 3. STATISTICS (system-generated, read-only) ═══════
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          "Statistics",
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).textTheme.bodyLarge?.color,
-                            fontSize: 15,
-                          ),
-                        ),
-                        if (userProvider.isLoadingStats)
-                          const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _buildMetricCard(
-                            "${userProvider.trustScore}",
-                            "Trust Score",
-                            Theme.of(context).textTheme.bodyLarge?.color ?? AppTheme.navyBlue,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: _buildMetricCard(
-                            "${userProvider.tasksCompleted}",
-                            "Tasks Completed",
-                            AppTheme.colorsOf(context).success,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _buildMetricCard(
-                            _formatResponseRate(userProvider.responseRate),
-                            "Response Rate",
-                            Theme.of(context).textTheme.bodyLarge?.color ?? AppTheme.navyBlue,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: _buildMetricCard(
-                            _formatCompletionTime(
-                                userProvider.avgCompletionTimeMinutes),
-                            "Avg. Completion Time",
-                            Theme.of(context).textTheme.bodyLarge?.color ?? AppTheme.navyBlue,
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 32),
-
-                    // ═══ 4. PORTFOLIO & LINKS ═══════════════════════════
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          "Portfolio & Links",
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).textTheme.bodyLarge?.color,
-                            fontSize: 15,
-                          ),
-                        ),
-                        GestureDetector(
-                          onTap: () => _goToEditProfile(context),
-                          child: Icon(
-                            Icons.edit_outlined,
-                            size: 18,
-                            color: Theme.of(context).textTheme.bodyMedium?.color,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    if (!hasPortfolioLink && !hasGithubLink && !hasLinkedinLink)
-                      Text(
-                        "No links added yet.",
-                        style: TextStyle(
-                            color: Theme.of(context).textTheme.bodyMedium?.color,
-                            fontSize: 13),
-                      )
-                    else ...[
-                      if (hasPortfolioLink) ...[
-                        _buildLinkCard(
-                          Icons.language_rounded,
-                          "Portfolio",
-                          url: userProvider.portfolioUrl,
-                          onTap: () => _openLink(userProvider.portfolioUrl),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (hasGithubLink) ...[
-                        _buildLinkCard(
-                          Icons.device_hub_outlined,
-                          "GitHub Profile",
-                          url: userProvider.githubUrl,
-                          onTap: () => _openLink(userProvider.githubUrl),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (hasLinkedinLink)
-                        _buildLinkCard(
-                          Icons.business_center_outlined,
-                          "LinkedIn Profile",
-                          isLinkedIn: true,
-                          url: userProvider.linkedinUrl,
-                          onTap: () => _openLink(userProvider.linkedinUrl),
-                        ),
-                    ],
-
-                    const SizedBox(height: 32),
-
-                    // ═══ 5. REVIEWS ══════════════════════════════════════
-                    Text(
-                      "Reviews",
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Theme.of(context).textTheme.bodyLarge?.color,
-                        fontSize: 15,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (userProvider.uid.isEmpty)
-                      const Center(child: CircularProgressIndicator())
-                    else
-                      StreamBuilder<QuerySnapshot>(
-                        stream: FirebaseFirestore.instance
-                            .collection('users')
-                            .doc(userProvider.uid)
-                            .collection('ratings')
-                            .orderBy('createdAt', descending: true)
-                            .snapshots(),
-                        builder: (context, snapshot) {
-                          if (snapshot.connectionState == ConnectionState.waiting) {
-  return Text(
-    "Loading reviews...",
-    style: TextStyle(
-      color: Theme.of(context).textTheme.bodyMedium?.color,
-      fontSize: 13,
-    ),
-  );
-}
-
-if (snapshot.hasError) {
-  return Text(
-    "Unable to load reviews.",
-    style: TextStyle(
-      color: Theme.of(context).textTheme.bodyMedium?.color,
-      fontSize: 13,
-    ),
-  );
-}
-                          final docs = snapshot.data!.docs;
-                          if (docs.isEmpty) {
-                            return Text(
-                              "No reviews yet.",
-                              style: TextStyle(
-                                  color: Theme.of(context).textTheme.bodyMedium?.color),
-                            );
-                          }
-                          return Column(
-                            children: docs.map((doc) {
-                              final data = doc.data() as Map<String, dynamic>;
-                              final rating =
-                                  (data['rating'] as num?)?.toDouble() ?? 0.0;
-                              final reviewText =
-                                  data['reviewText'] as String? ?? '';
-                              if (reviewText.isEmpty && rating == 0) {
-                                return const SizedBox.shrink();
-                              }
-
-                              return Container(
-                                margin: const EdgeInsets.only(bottom: 12),
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context).cardColor,
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                      color: Theme.of(context).dividerColor),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Icon(Icons.star,
-                                            color: AppTheme.colorsOf(context).warning,
-                                            size: 18),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          rating.toStringAsFixed(1),
-                                          style: TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              color: Theme.of(context).textTheme.bodyLarge?.color),
-                                        ),
-                                      ],
-                                    ),
-                                    if (reviewText.isNotEmpty) ...[
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        reviewText,
-                                        style: TextStyle(
-                                            color: Theme.of(context).textTheme.bodyMedium?.color,
-                                            fontSize: 13),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              );
-                            }).toList(),
-                          );
-                        },
-                      ),
-                    const SizedBox(height: 32),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
-}
-Widget _buildHeader(
-  BuildContext context, {
-  required File? profileImage,
-  required String? photoUrl,
-  required String userName,
-  required String username,
-  required String bio,
-  required bool isVerified,
-  required String experienceLevel,
-  required int? age,
-  required String country, 
-}) {
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: const BorderRadius.only(
-          bottomLeft: Radius.circular(24),
-          bottomRight: Radius.circular(24),
-        ),
-      ),
-      padding: const EdgeInsets.only(
-          left: 20, right: 20, top: 8, bottom: 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              GestureDetector(
-  onTap: () {
-    if (profileImage == null &&
-        (photoUrl == null || photoUrl.isEmpty)) {
+  void _openAvatar(
+    BuildContext context, {
+    required File? profileImage,
+    required String? photoUrl,
+  }) {
+    final hasImage =
+        profileImage != null || (photoUrl != null && photoUrl.isNotEmpty);
+    if (!hasImage) {
       _showPickerOptions(context);
       return;
     }
-
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => ProfileImageViewer(
           profileImage: profileImage,
           photoUrl: photoUrl,
-          onChangePhoto: () {
-            _showPickerOptions(context);
-          },
+          onChangePhoto: () => _showPickerOptions(context),
         ),
       ),
     );
-  },
-  child: Hero(
-    tag: "profile_photo",
-    child: Container(
-      width: 80,
-      height: 80,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.12)
-              : Colors.black.withOpacity(0.08),
-          width: 2,
+  }
+
+  Future<void> _openLink(String url) async {
+    if (url.isEmpty) return;
+    final uri = Uri.tryParse(url.startsWith('http') ? url : 'https://$url');
+    if (uri == null) return;
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: MT.elevated,
+          behavior: SnackBarBehavior.floating,
+          content: Text('Could not open link',
+              style: MT.body.copyWith(color: MT.text, fontSize: 14)),
         ),
-        image: profileImage != null
-            ? DecorationImage(
-                image: FileImage(profileImage),
-                fit: BoxFit.cover,
+      );
+    }
+  }
+
+  // ─── Formatting helpers ────────────────────────────────────────────────
+
+  /// Friendly duration. Callers only pass a non-null value.
+  String _formatCompletionTime(double minutes) {
+    if (minutes < 60) return '${minutes.round()}m';
+    final hours = minutes / 60;
+    if (hours < 24) return '${hours.toStringAsFixed(hours < 10 ? 1 : 0)}h';
+    return '${(hours / 24).toStringAsFixed(1)}d';
+  }
+
+  String _formatResponseRate(double rate) => '${(rate * 100).round()}%';
+
+  String _roleLabel(String role) => role == 'Both' ? 'Buyer & Seller' : role;
+
+  String _prettyUrl(String url) {
+    var s = url.trim().replaceFirst(RegExp(r'^https?://'), '');
+    s = s.replaceFirst(RegExp(r'^www\.'), '');
+    if (s.endsWith('/')) s = s.substring(0, s.length - 1);
+    return s;
+  }
+
+  String _formatDate(dynamic ts) {
+    if (ts is! Timestamp) return '';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    final d = ts.toDate();
+    return '${months[d.month - 1]} ${d.day}, ${d.year}';
+  }
+
+  // ─── Build ─────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return Theme(
+      data: MTScope.theme,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: MT.overlay,
+        child: Scaffold(
+          backgroundColor: MT.bg,
+          bottomNavigationBar: ArahBottomNavBar(
+            currentIndex: 3,
+            isSeller: widget.isSeller,
+            midnight: true,
+          ),
+          body: Builder(builder: _buildBody),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final p = context.watch<UserProvider>();
+    final activeOrders =
+        context.select<OrderProvider, int>((o) => o.activeOrders.length);
+
+    final bio = p.bio.trim();
+    final college = p.collegeName.trim();
+    final experience = p.experienceLevel.trim();
+    final skills = p.skills.where((s) => s.trim().isNotEmpty).toList();
+
+    final links = <_LinkData>[
+      if (p.portfolioUrl.trim().isNotEmpty)
+        _LinkData(Icons.language_rounded, 'Portfolio', p.portfolioUrl.trim()),
+      if (p.githubUrl.trim().isNotEmpty)
+        _LinkData(Icons.code_rounded, 'GitHub', p.githubUrl.trim()),
+      if (p.linkedinUrl.trim().isNotEmpty)
+        _LinkData(
+            Icons.business_center_outlined, 'LinkedIn', p.linkedinUrl.trim()),
+    ];
+
+    final stats = <_StatData>[
+      _StatData(value: '${p.tasksCompleted}', label: 'Completed'),
+      _StatData(
+        value: '$activeOrders',
+        label: 'Active orders',
+        onTap: () => _goToOrders(context),
+      ),
+      if (p.ratingCount > 0)
+        _StatData(
+          value: p.avgRating.toStringAsFixed(1),
+          label: p.ratingCount == 1 ? '1 rating' : '${p.ratingCount} ratings',
+          star: true,
+        ),
+      if (p.trustScore > 0)
+        _StatData(value: '${p.trustScore}', label: 'Trust score'),
+      if (p.responseRate != null)
+        _StatData(
+            value: _formatResponseRate(p.responseRate!),
+            label: 'Response rate'),
+      if (p.avgCompletionTimeMinutes != null)
+        _StatData(
+            value: _formatCompletionTime(p.avgCompletionTimeMinutes!),
+            label: 'Avg. completion'),
+    ];
+
+    final missing = p.missingProfileFields;
+    final showCompletion = p.profileCompletion < 1.0;
+
+    final sections = <Widget>[
+      if (bio.isNotEmpty)
+        _Section(
+          title: 'About',
+          child: Text(bio, style: MT.body.copyWith(height: 1.6)),
+        ),
+      if (college.isNotEmpty || experience.isNotEmpty)
+        _Section(
+          title: 'Details',
+          child: _GroupCard(children: [
+            if (college.isNotEmpty)
+              _InfoRow(
+                  icon: Icons.school_outlined, label: 'College', value: college),
+            if (experience.isNotEmpty)
+              _InfoRow(
+                  icon: Icons.trending_up_rounded,
+                  label: 'Experience',
+                  value: experience),
+          ]),
+        ),
+      if (skills.isNotEmpty)
+        _Section(
+          title: 'Skills',
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [for (final s in skills) _SkillChip(label: s)],
+          ),
+        ),
+      _Section(
+        title: 'Overview',
+        trailing: p.isLoadingStats
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
               )
-            : (photoUrl != null && photoUrl.isNotEmpty
-                ? DecorationImage(
-                    image: NetworkImage(photoUrl),
-                    fit: BoxFit.cover,
-                  )
-                : null),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(
-              Theme.of(context).brightness == Brightness.dark
-                  ? 0.25
-                  : 0.08,
+            : null,
+        child: _StatsCard(items: stats),
+      ),
+      if (showCompletion)
+        _CompletionRow(
+          progress: p.profileCompletion,
+          missing: missing,
+          onTap: () => _goToEditProfile(context),
+        ),
+      if (links.isNotEmpty)
+        _Section(
+          title: 'Links',
+          child: _GroupCard(children: [
+            for (final l in links)
+              _LinkRow(
+                data: l,
+                display: _prettyUrl(l.url),
+                onTap: () => _openLink(l.url),
+              ),
+          ]),
+        ),
+      if (p.uid.isNotEmpty) _buildReviews(p.uid),
+    ];
+
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: RadialGradient(
+          center: Alignment(0, -1.1),
+          radius: 1.0,
+          colors: [Color(0xFF0F3A3D), MT.bg],
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          color: MT.champagne,
+          backgroundColor: MT.elevated,
+          onRefresh: () => context.read<UserProvider>().loadStats(),
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: arahDuration(context, 320),
+              curve: Curves.easeOut,
+              builder: (context, v, child) => Opacity(
+                opacity: v,
+                child: Transform.translate(
+                    offset: Offset(0, (1 - v) * 8), child: child),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildTopBar(context),
+                  _buildHeader(context, p),
+                  for (final s in sections)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(_hPad, 28, _hPad, 0),
+                      child: s,
+                    ),
+                  const SizedBox(height: 40),
+                ],
+              ),
             ),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(_hPad, 8, 12, 0),
+      child: Row(
+        children: [
+          Expanded(child: Text('Profile', style: MT.title)),
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(CupertinoIcons.gear_alt,
+                color: MT.textSecondary, size: 22),
+            onPressed: () => _goToSettings(context),
           ),
         ],
       ),
-      child: (profileImage == null &&
-              (photoUrl == null || photoUrl.isEmpty))
-          ? Text(
-              userName.isNotEmpty
-                  ? userName[0].toUpperCase()
-                  : "A",
-              style: TextStyle(
-                color: Theme.of(context).textTheme.bodyLarge?.color,
-                fontSize: 36,
-                fontWeight: FontWeight.bold,
-              ),
-            )
-          : null,
-    ),
-  ),
-),
- const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            userName.isNotEmpty ? userName : 'Your Name',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                              color: Theme.of(context).textTheme.bodyLarge?.color,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        // Verified badge is EARNED — see UserModel.isVerified.
-                        // It is never shown just because Firebase email
-                        // verification succeeded.
-                        if (isVerified) ...[
-                          const SizedBox(width: 6),
-                          const Icon(
-                            Icons.verified,
-                            color: Colors.blueAccent,
-                            size: 18,
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (username.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        '@$username',
-                        style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyMedium?.color,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.blueAccent.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        experienceLevel,
-                        
-                        style: const TextStyle(
-                          color: Colors.blueAccent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
+    );
+  }
+
+  // ─── Header ────────────────────────────────────────────────────────────
+
+  Widget _buildHeader(BuildContext context, UserProvider p) {
+    final name = p.name.trim();
+    final username = p.username.trim();
+    final displayName =
+        name.isNotEmpty ? name : (username.isNotEmpty ? username : 'Your name');
+    final age = p.age;
+    final country = p.country.trim();
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(_hPad, 16, _hPad, 0),
+      child: Column(
+        children: [
+          _buildAvatar(context, p, displayName),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  displayName,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: MT.display.copyWith(fontSize: 24),
                 ),
               ),
+              // Earned badge — existing rule (UserProvider.showVerifiedBadge).
+              if (p.showVerifiedBadge) ...[
+                const SizedBox(width: 6),
+                const Icon(Icons.verified_rounded, color: MT.sage, size: 20),
+              ],
             ],
           ),
-          const SizedBox(height: 8),
+          if (username.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text('@$username', style: MT.caption.copyWith(fontSize: 13.5)),
+          ],
+          const SizedBox(height: 12),
+          _Pill(label: _roleLabel(p.role)),
+          if (age != null || country.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _buildMeta(age, country),
+          ],
+          const SizedBox(height: 20),
+          _EditButton(onTap: () => _goToEditProfile(context)),
+        ],
+      ),
+    );
+  }
 
-if (age != null || country.isNotEmpty)
-  Padding(
-    padding: const EdgeInsets.only(top: 2),
-    child: Row(
+  Widget _buildMeta(int? age, String country) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        if (age != null)
-          Text(
-            "Age: $age",
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyMedium?.color,
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
+        if (age != null) Text('Age $age', style: MT.caption),
         if (age != null && country.isNotEmpty)
-          Text(
-            "  ·  ",
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyMedium?.color,
-              fontSize: 13,
-            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text('·', style: MT.caption),
           ),
         if (country.isNotEmpty)
           Flexible(
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.location_on_outlined,
-                  size: 14,
-                  color: Theme.of(context).textTheme.bodyMedium?.color,
-                ),
-                const SizedBox(width: 2),
+                const Icon(Icons.location_on_outlined,
+                    size: 14, color: MT.textSecondary),
+                const SizedBox(width: 3),
                 Flexible(
-                  child: Text(
-                    country,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyMedium?.color,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
+                  child: Text(country,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MT.caption),
                 ),
               ],
             ),
           ),
       ],
-    ),
-  ),
-          const SizedBox(height: 14),
-          Text(
-            bio.isNotEmpty ? bio : 'No bio added yet. Tap Edit Profile to add one.',
-            style: TextStyle(
-              color: Theme.of(context).textTheme.bodyMedium?.color,
-              fontSize: 13,
-
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 16),
-
-        ],
-      ),
     );
   }
 
-  Widget _buildMetricCard(String value, String label, Color valueColor) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.colorsOf(context).shadow,
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.bold,
-              color: valueColor,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).textTheme.bodyMedium?.color,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildAvatar(BuildContext context, UserProvider p, String name) {
+    const double size = 96;
+    final file = p.profileImageFile;
+    final url = p.photoUrl;
+    final hasImage = file != null || (url != null && url.isNotEmpty);
 
-  /// Renders a single existing link. Only called for links that are already
-  /// set, so this always shows the "open" affordance — no add/"+" state.
-  Widget _buildLinkCard(
-    IconData icon,
-    String title, {
-    bool isLinkedIn = false,
-    String url = '',
-    VoidCallback? onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Theme.of(context).dividerColor),
-          boxShadow: [
-            BoxShadow(
-              color: AppTheme.colorsOf(context).shadow,
-              blurRadius: 4,
-              offset: const Offset(0, 2),
-            ),
-          ],
+    Widget fallback() {
+      final initial = name.isNotEmpty ? name[0].toUpperCase() : 'A';
+      return Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        color: MT.elevated,
+        child: Text(initial,
+            style: MT.display.copyWith(fontSize: 38, color: MT.text)),
+      );
+    }
+
+    final Widget face = !hasImage
+        ? fallback()
+        : Image(
+            image: file != null
+                ? FileImage(file) as ImageProvider
+                : NetworkImage(url!),
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => fallback(),
+          );
+
+    return Semantics(
+      button: true,
+      label: hasImage ? 'View profile photo' : 'Add profile photo',
+      child: GestureDetector(
+        onTap: () =>
+            _openAvatar(context, profileImage: file, photoUrl: url),
+        child: SizedBox(
+          width: size + 14,
+          height: size + 14,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                      color: MT.champagne.withOpacity(0.55), width: 1.5),
+                ),
+                child: Hero(
+                  tag: 'profile_photo',
+                  child: ClipOval(child: face),
+                ),
+              ),
+              Positioned(
+                right: 0,
+                bottom: 2,
+                child: GestureDetector(
+                  onTap: () => _showPickerOptions(context),
+                  child: Semantics(
+                    button: true,
+                    label: 'Change profile photo',
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: MT.elevated,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: MT.bg, width: 2),
+                      ),
+                      child: const Icon(Icons.photo_camera_outlined,
+                          size: 15, color: MT.sage),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
+      ),
+    );
+  }
+
+  // ─── Reviews ───────────────────────────────────────────────────────────
+
+  Widget _buildReviews(String uid) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: _ratingsFor(uid),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _Section(
+            title: 'Reviews',
+            child: Text('Unable to load reviews.', style: MT.caption),
+          );
+        }
+        if (!snapshot.hasData) return const SizedBox.shrink();
+
+        final reviews = snapshot.data!.docs.map((d) => d.data()).where((d) {
+          final rating = (d['rating'] as num?)?.toDouble() ?? 0;
+          final text = (d['reviewText'] as String? ?? '').trim();
+          return rating > 0 || text.isNotEmpty;
+        }).toList();
+        if (reviews.isEmpty) return const SizedBox.shrink();
+
+        final visible = _showAllReviews
+            ? reviews
+            : reviews.take(_reviewPreviewCount).toList();
+        final canToggle = reviews.length > _reviewPreviewCount;
+
+        return _Section(
+          title: 'Reviews',
+          trailing: Text('${reviews.length}', style: MT.caption),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _GroupCard(children: [
+                for (final r in visible)
+                  _ReviewRow(
+                    rating: (r['rating'] as num?)?.toDouble() ?? 0,
+                    text: (r['reviewText'] as String? ?? '').trim(),
+                    date: _formatDate(r['createdAt']),
+                  ),
+              ]),
+              if (canToggle)
+                Align(
+                  alignment: Alignment.center,
+                  child: TextButton(
+                    onPressed: () =>
+                        setState(() => _showAllReviews = !_showAllReviews),
+                    child: Text(_showAllReviews
+                        ? 'Show fewer'
+                        : 'Show all ${reviews.length}'),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Small presentational widgets (private to this screen)
+// ═══════════════════════════════════════════════════════════════════════
+
+class _Section extends StatelessWidget {
+  final String title;
+  final Widget child;
+  final Widget? trailing;
+  const _Section({required this.title, required this.child, this.trailing});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12, left: 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title.toUpperCase(),
+                  style: MT.caption.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+              ),
+              if (trailing != null) trailing!,
+            ],
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+/// One card holding several rows separated by hairlines.
+class _GroupCard extends StatelessWidget {
+  final List<Widget> children;
+  const _GroupCard({required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) rows.add(const Divider(height: 1, color: MT.border));
+      rows.add(children[i]);
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: MT.card,
+        borderRadius: BorderRadius.circular(MT.radiusCard),
+        border: Border.all(color: MT.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: rows),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  const _InfoRow(
+      {required this.icon, required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: MT.sage),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: MT.caption),
+                const SizedBox(height: 2),
+                Text(value,
+                    style: MT.label.copyWith(fontSize: 14.5, height: 1.35)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LinkData {
+  final IconData icon;
+  final String title;
+  final String url;
+  const _LinkData(this.icon, this.title, this.url);
+}
+
+class _LinkRow extends StatelessWidget {
+  final _LinkData data;
+  final String display;
+  final VoidCallback onTap;
+  const _LinkRow(
+      {required this.data, required this.display, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: [
-            isLinkedIn
-                ? Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: const Text(
-                      "in",
-                      style: TextStyle(
-                        color: Color(0xFF0077B5),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                      ),
-                    ),
-                  )
-                : Icon(icon,
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                    size: 22),
-            const SizedBox(width: 12),
+            Icon(data.icon, size: 20, color: MT.sage),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
-                    ),
-                  ),
-                  Text(
-                    url,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: AppTheme.arahPurple,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  Text(data.title,
+                      style: MT.label.copyWith(fontSize: 14.5)),
+                  const SizedBox(height: 2),
+                  Text(display,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MT.caption),
                 ],
               ),
             ),
-            const Icon(
-              Icons.open_in_new,
-              color: AppTheme.arahPurple,
-              size: 18,
-            ),
+            const SizedBox(width: 8),
+            const Icon(Icons.north_east_rounded,
+                size: 18, color: MT.textSecondary),
           ],
         ),
       ),
     );
   }
+}
 
+class _SkillChip extends StatelessWidget {
+  final String label;
+  const _SkillChip({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: MT.card,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: MT.border),
+      ),
+      child: Text(label, style: MT.label.copyWith(fontSize: 13)),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  final String label;
+  const _Pill({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: MT.elevated,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: MT.label.copyWith(
+            fontSize: 12.5, color: MT.sage, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
+
+class _EditButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _EditButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return ArahPressable(
+      onTap: onTap,
+      color: MT.elevated,
+      borderRadius: BorderRadius.circular(MT.radiusButton),
+      side: BorderSide(color: MT.champagne.withOpacity(0.45)),
+      semanticLabel: 'Edit profile',
+      child: SizedBox(
+        height: 48,
+        width: double.infinity,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.edit_outlined, size: 18, color: MT.champagne),
+            const SizedBox(width: 8),
+            Text('Edit profile',
+                style: MT.button.copyWith(fontSize: 15, color: MT.champagne)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatData {
+  final String value;
+  final String label;
+  final bool star;
+  final VoidCallback? onTap;
+  const _StatData(
+      {required this.value,
+      required this.label,
+      this.star = false,
+      this.onTap});
+}
+
+/// All overview numbers in one card, two per row. Items are built only from
+/// values that really exist, so the grid grows/shrinks with the data.
+class _StatsCard extends StatelessWidget {
+  final List<_StatData> items;
+  const _StatsCard({required this.items});
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < items.length; i += 2) {
+      final a = items[i];
+      final b = i + 1 < items.length ? items[i + 1] : null;
+      if (rows.isNotEmpty) rows.add(const Divider(height: 1, color: MT.border));
+      rows.add(IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: _StatTile(data: a)),
+            if (b != null) ...[
+              const VerticalDivider(width: 1, color: MT.border),
+              Expanded(child: _StatTile(data: b)),
+            ] else
+              const Expanded(child: SizedBox.shrink()),
+          ],
+        ),
+      ));
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: MT.card,
+        borderRadius: BorderRadius.circular(MT.radiusCard),
+        border: Border.all(color: MT.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: rows),
+    );
+  }
+}
+
+class _StatTile extends StatelessWidget {
+  final _StatData data;
+  const _StatTile({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (data.star) ...[
+                const Icon(Icons.star_rounded, size: 20, color: MT.champagne),
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: Text(
+                  data.value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MT.title.copyWith(fontSize: 22),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(data.label, style: MT.caption),
+        ],
+      ),
+    );
+    if (data.onTap == null) return content;
+    return InkWell(onTap: data.onTap, child: content);
+  }
+}
+
+class _CompletionRow extends StatelessWidget {
+  final double progress;
+  final List<String> missing;
+  final VoidCallback onTap;
+  const _CompletionRow(
+      {required this.progress, required this.missing, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (progress * 100).round();
+    final hint = missing.isEmpty
+        ? 'Add links and a photo to finish your profile'
+        : 'Add: ${missing.take(3).join(', ')}';
+    return ArahPressable(
+      onTap: onTap,
+      color: MT.card,
+      borderRadius: BorderRadius.circular(MT.radiusCard),
+      side: const BorderSide(color: MT.border),
+      semanticLabel: 'Profile $pct percent complete. $hint',
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Profile $pct% complete',
+                      style: MT.label.copyWith(fontSize: 14)),
+                ),
+                const Icon(Icons.chevron_right_rounded,
+                    size: 20, color: MT.textSecondary),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(
+                value: progress.clamp(0.0, 1.0),
+                minHeight: 4,
+                backgroundColor: MT.border,
+                valueColor: const AlwaysStoppedAnimation<Color>(MT.sage),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(hint, style: MT.caption),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ReviewRow extends StatelessWidget {
+  final double rating;
+  final String text;
+  final String date;
+  const _ReviewRow(
+      {required this.rating, required this.text, required this.date});
+
+  @override
+  Widget build(BuildContext context) {
+    final full = rating.round().clamp(0, 5);
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (rating > 0)
+                Semantics(
+                  label: '${rating.toStringAsFixed(1)} out of 5 stars',
+                  excludeSemantics: true,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < 5; i++)
+                        Icon(
+                          i < full
+                              ? Icons.star_rounded
+                              : Icons.star_outline_rounded,
+                          size: 16,
+                          color: i < full ? MT.champagne : MT.border,
+                        ),
+                    ],
+                  ),
+                ),
+              const Spacer(),
+              if (date.isNotEmpty) Text(date, style: MT.caption),
+            ],
+          ),
+          if (text.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(text, style: MT.body.copyWith(fontSize: 14, height: 1.55)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SheetTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  const _SheetTile(
+      {required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      leading: Icon(icon, color: MT.sage),
+      title: Text(label, style: MT.label.copyWith(fontSize: 15)),
+      onTap: onTap,
+    );
+  }
 }

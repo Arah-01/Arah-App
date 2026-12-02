@@ -9,7 +9,18 @@ class SmartMatchIcon extends StatelessWidget {
   final double size;
   final Color? color;
 
-  const SmartMatchIcon({super.key, this.size = 24, this.color});
+  /// Optional overrides for the small "spark" badge. Defaults keep the
+  /// original look (purple badge, white bolt) for screens not yet redesigned.
+  final Color? badgeColor;
+  final Color? badgeIconColor;
+
+  const SmartMatchIcon({
+    super.key,
+    this.size = 24,
+    this.color,
+    this.badgeColor,
+    this.badgeIconColor,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -30,7 +41,7 @@ class SmartMatchIcon extends StatelessWidget {
               width: size * 0.42,
               height: size * 0.42,
               decoration: BoxDecoration(
-                color: AppTheme.arahPurple,
+                color: badgeColor ?? AppTheme.arahPurple,
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: Theme.of(context).scaffoldBackgroundColor,
@@ -40,7 +51,7 @@ class SmartMatchIcon extends StatelessWidget {
               child: Icon(
                 Icons.bolt,
                 size: size * 0.28,
-                color: Colors.white,
+                color: badgeIconColor ?? Colors.white,
               ),
             ),
           ),

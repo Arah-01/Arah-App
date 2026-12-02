@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../app/theme/app_theme.dart';
 import '../../provider/user_provider.dart';
+import '../../provider/notification_provider.dart';
 import '../../services/auth_service.dart';
 import '../auth/login_screen.dart';
 import 'blocked_users_screen.dart';
@@ -248,6 +249,7 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
               try {
                 await _authService.deleteAccount();
                 context.read<UserProvider>().clearUser();
+                context.read<NotificationProvider>().stop();
                 if (!context.mounted) return;
                 Navigator.pushAndRemoveUntil(
                   context,

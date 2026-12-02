@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/brand/arah_logo.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 import '../../services/auth_service.dart';
 import '../../provider/user_provider.dart';
 import '../../provider/home_provider.dart';
 import '../../provider/order_provider.dart';
+import '../../provider/notification_provider.dart';
+import '../../utils/seller_rules.dart';
 import '../home/home_screen.dart';
 import '../home/seller_home_screen.dart';
 import '../onboarding/profile_setup_screen.dart';
@@ -144,21 +148,43 @@ if (!(cred.user?.emailVerified ?? false)) {
       final selectedRole = prefs.getString('selected_role');
       if (selectedRole != null) {
         final modeToSet = selectedRole == 'Seller' ? 'Seller' : 'Buyer';
-        await userProvider.switchMode(modeToSet);
+        try {
+          await userProvider.switchMode(modeToSet);
+        } on SellerRestrictionException catch (e) {
+          // Not allowed to sell (Buyer account, or outside the seller age
+          // range): stay in the mode the account already has.
+          debugPrint('Login mode switch refused: ${e.message}');
+        }
         await prefs.remove('selected_role');
       }
 
       if (!mounted) return;
 
+      // Seller/Both account that never captured a date of birth must finish
+      // Profile Setup first so the seller age rule is applied.
+      if (userProvider.needsAgeVerification) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ProfileSetupScreen(role: userProvider.role),
+          ),
+          (route) => false,
+        );
+        return;
+      }
+
       // Subscribe providers
+      context
+          .read<NotificationProvider>()
+          .listenNotifications(cred.user!.uid);
       final homeProvider = context.read<HomeProvider>();
       homeProvider.subscribeToOpenTasks(excludeUserId: cred.user!.uid);
 
       final orderProvider = context.read<OrderProvider>();
-      final mode = userProvider.currentMode;
+      final mode = userProvider.allowedMode;
       orderProvider.subscribeToOrders(cred.user!.uid, isSeller: mode == 'Seller');
 
-      final currentMode = userProvider.currentMode;
+      final currentMode = userProvider.allowedMode;
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(
@@ -194,10 +220,14 @@ Future<void> _showForgotPasswordDialog() async {
 
   await showDialog(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => Theme(
+      data: MT.theme,
+      child: AlertDialog(
       title: const Text('Reset Password'),
       content: TextField(
         controller: emailController,
+        keyboardType: TextInputType.emailAddress,
+        style: const TextStyle(color: MT.text),
         decoration: const InputDecoration(
           hintText: 'Enter your email',
         ),
@@ -207,7 +237,11 @@ Future<void> _showForgotPasswordDialog() async {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        ElevatedButton(
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: MT.champagne,
+            foregroundColor: MT.bg,
+          ),
           onPressed: () async {
          try {
   await _authService.sendPasswordResetEmail(
@@ -235,65 +269,41 @@ Future<void> _showForgotPasswordDialog() async {
         ),
       ],
     ),
+    ),
   );
 }
 
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = AppTheme.colorsOf(context);
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 32),
-              Center(
-                child: Container(
-                  width: 100,
-                  height: 100,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colors.card,
-                    borderRadius: BorderRadius.circular(24),
-                    boxShadow: [
-                      BoxShadow(
-                        color: colors.shadow,
-                        blurRadius: 16,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
-                  ),
-                  child: Image.asset(
-                    'assets/images/Arah.png',
-                    fit: BoxFit.contain,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 32),
-              Text(
-                'Welcome back',
-                style: theme.textTheme.headlineLarge?.copyWith(fontSize: 28),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Sign in to continue on Arah',
-                style: TextStyle(fontSize: 15, color: colors.secondaryText),
-              ),
-              const SizedBox(height: 36),
-              Form(
-                key: _formKey,
+    return ArahScaffold(
+      body: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(
+            MT.pageHPadding, 32, MT.pageHPadding, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Center(child: ArahLogo(symbolSize: 60)),
+            const SizedBox(height: 36),
+            const Text('Welcome back', style: MT.display),
+            const SizedBox(height: 8),
+            const Text('Sign in to continue on Arah', style: MT.body),
+            const SizedBox(height: 32),
+            Form(
+              key: _formKey,
+              child: AutofillGroup(
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _buildTextField(
+                    ArahTextField(
                       controller: _emailCtrl,
-                      hint: 'Email address',
-                      icon: Icons.email_outlined,
+                      label: 'Email',
+                      hint: 'you@example.com',
+                      icon: Icons.mail_outline_rounded,
                       keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.next,
+                      autofillHints: const [AutofillHints.email],
                       validator: (v) {
                         if (v == null || v.trim().isEmpty) return 'Enter your email';
                         if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w]{2,4}').hasMatch(v)) {
@@ -302,208 +312,66 @@ Future<void> _showForgotPasswordDialog() async {
                         return null;
                       },
                     ),
-                    const SizedBox(height: 16),
-                    _buildTextField(
+                    const SizedBox(height: 18),
+                    ArahPasswordField(
                       controller: _passCtrl,
-                      hint: 'Password',
-                      icon: Icons.lock_outline,
-                      obscure: _obscure,
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                          color: colors.secondaryText,
-                        ),
-                        onPressed: () => setState(() => _obscure = !_obscure),
-                      ),
+                      label: 'Password',
+                      hint: 'Enter your password',
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) {
+                        if (!_isLoading) _signIn();
+                      },
                       validator: (v) {
                         if (v == null || v.isEmpty) return 'Enter your password';
                         if (v.length < 6) return 'Password must be at least 6 characters';
                         return null;
                       },
                     ),
-                 const SizedBox(height: 8),
-
-Align(
-  alignment: Alignment.centerRight,
-  child: TextButton(
-    onPressed: _showForgotPasswordDialog,
-    child: const Text(
-      'Forgot Password?',
-      style: TextStyle(
-        color: AppTheme.arahPurple,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-  ),
-),
-if (_errorMessage != null) ...[
-  const SizedBox(height: 12),
-
-  Container(
-    padding: const EdgeInsets.symmetric(
-      horizontal: 14,
-      vertical: 10,
-    ),
-    decoration: BoxDecoration(
-      color: colors.errorBackground,
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Row(
-      children: [
-        Icon(
-          Icons.error_outline,
-          color: colors.error,
-          size: 18,
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            _errorMessage!,
-            style: TextStyle(
-              color: colors.error,
-              fontSize: 13,
-            ),
-          ),
-        ),
-      ],
-    ),
-  ),
-
-  if (_errorMessage!.contains('verify your email'))
-    Align(
-      alignment: Alignment.centerRight,
-      child: TextButton(
-        onPressed: _resendVerificationEmail,
-        child: const Text(
-          'Resend verification email',
-          style: TextStyle(
-            color: AppTheme.arahPurple,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    ),
-],
-                    const SizedBox(height: 28),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 54,
-                      child: ElevatedButton(
-                        onPressed: _isLoading ? null : _signIn,
-                        style: ElevatedButton.styleFrom(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(AppTheme.radiusButton),
-                          ),
-                          elevation: 0,
-                        ),
-                        child: _isLoading
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  color: Colors.white,
-                                  strokeWidth: 2.5,
-                                ),
-                              )
-                            : const Text(
-                                'Sign In',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: _showForgotPasswordDialog,
+                        child: const Text('Forgot password?',
+                            style: TextStyle(color: MT.sage)),
                       ),
+                    ),
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: 4),
+                      ArahErrorBanner(message: _errorMessage!),
+                      if (_errorMessage!.contains('verify your email'))
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: _resendVerificationEmail,
+                            child: const Text('Resend verification email'),
+                          ),
+                        ),
+                    ],
+                    const SizedBox(height: 20),
+                    ArahPrimaryButton(
+                      label: 'Sign In',
+                      loading: _isLoading,
+                      onPressed: _isLoading ? null : _signIn,
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 28),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    "Don't have an account? ",
-                    style: TextStyle(color: colors.secondaryText, fontSize: 14),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text("Don't have an account?", style: MT.caption),
+                TextButton(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const SignupScreen()),
                   ),
-                  GestureDetector(
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const SignupScreen()),
-                    ),
-                    child: const Text(
-                      'Sign Up',
-                      style: TextStyle(
-                        color: AppTheme.arahPurple,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTextField({
-    required TextEditingController controller,
-    required String hint,
-    required IconData icon,
-    bool obscure = false,
-    Widget? suffixIcon,
-    TextInputType? keyboardType,
-    String? Function(String?)? validator,
-  }) {
-final theme = Theme.of(context);
-final colors = AppTheme.colorsOf(context);
-
-return TextFormField(
-  controller: controller,
-  obscureText: obscure,
-  keyboardType: keyboardType,
-  validator: validator,
-  style: TextStyle(
-    fontSize: 15,
-    color: colors.mainText,
-  ),
-  decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: TextStyle(
-          color: colors.secondaryText,
-          fontSize: 14,
-        ),
-        prefixIcon: Icon(
-          icon,
-          color: colors.secondaryText,
-          size: 20,
-        ),
-        suffixIcon: suffixIcon,
-        filled: true,
-        fillColor: colors.searchBackground,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppTheme.radiusSearch),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppTheme.radiusSearch),
-          borderSide: BorderSide.none,
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppTheme.radiusSearch),
-          borderSide: BorderSide(color: theme.colorScheme.primary, width: 1.5),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppTheme.radiusSearch),
-          borderSide: BorderSide(color: colors.error),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppTheme.radiusSearch),
-          borderSide: BorderSide(color: colors.error, width: 1.5),
+                  child: const Text('Sign up'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

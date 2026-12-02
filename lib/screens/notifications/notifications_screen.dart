@@ -149,6 +149,12 @@ class NotificationsScreen extends StatelessWidget {
         break;
 
       case 'opportunity':
+        // New opportunities live in the Find Work feed, which is the screen
+        // this one was opened from. (Notifications don't carry a task id
+        // yet — see backend notes — so we can't deep-link to the task.)
+        Navigator.maybePop(context);
+        break;
+
       case 'application':
       case 'accepted':
       case 'rejected':
@@ -202,6 +208,21 @@ class NotificationsScreen extends StatelessWidget {
             fontSize: 20,
           ),
         ),
+        actions: [
+          if (provider.unreadCount > 0)
+            TextButton(
+              onPressed: () =>
+                  context.read<NotificationProvider>().markAllAsRead(),
+              child: const Text(
+                'Mark all read',
+                style: TextStyle(
+                  color: AppTheme.arahPurple,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          const SizedBox(width: 4),
+        ],
       ),
 
       body: SafeArea(
