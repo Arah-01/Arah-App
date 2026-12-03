@@ -57,6 +57,38 @@ class NotificationProvider extends ChangeNotifier {
     );
   }
 
+  /// Stop listening and drop everything cached for the signed-in user.
+  /// Must be called on logout — otherwise the next account to sign in would
+  /// briefly (or, if nothing re-subscribes, permanently) see the previous
+  /// account's notifications.
+  void stop() {
+    _sub?.cancel();
+    _sub = null;
+    _lastUid = null;
+    _notifications = [];
+    _isLoading = true;
+    _hasError = false;
+    notifyListeners();
+  }
+
+  /// Mark every unread notification as read.
+  Future<void> markAllAsRead() async {
+    final uid = _lastUid;
+    if (uid == null || uid.isEmpty || unreadCount == 0) return;
+
+    _notifications = _notifications
+        .map((n) => n.isRead ? n : n.copyWith(isRead: true))
+        .toList();
+    notifyListeners();
+
+    try {
+      await _service.markAllNotificationsAsRead(uid);
+    } catch (e) {
+      debugPrint('NotificationProvider markAllAsRead error: $e');
+      // The Firestore snapshot restores the real state if the write failed.
+    }
+  }
+
   /// Retry after an error using the last authenticated user.
   void retry() {
     final uid = _lastUid;

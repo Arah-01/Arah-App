@@ -16,6 +16,7 @@ class MT {
 
   // Palette
   static const Color bg = Color(0xFF092D30);
+  static const Color bgGlow = Color(0xFF0F3A3D); // top-of-screen gradient tint
   static const Color card = Color(0xFF123D3E);
   static const Color elevated = Color(0xFF1B5050);
   static const Color champagne = Color(0xFFCBB99D);

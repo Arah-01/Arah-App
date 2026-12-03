@@ -9,10 +9,13 @@ import '../models/user_model.dart';
 import '../services/firestore_service.dart';
 import '../services/storage_service.dart';
 import '../services/user_stats_service.dart';
+import '../utils/seller_rules.dart';
 
 class UserProvider with ChangeNotifier {
   UserModel? _user;
   File? _profileImageFile; // Local file for display before upload
+  File? _coverImageFile; // Local cover preview while/after upload
+  bool _isUploadingCover = false;
   bool _isLoading = false;
   bool _isLoadingStats = false;
   Set<String> _blockedUserIds = {}; // People the current user has blocked
@@ -44,11 +47,34 @@ class UserProvider with ChangeNotifier {
   int? get age => _user?.age;
   List<String> get skills => _user?.skills ?? [];
   String? get photoUrl => _user?.photoUrl;
+  String? get coverUrl => _user?.coverUrl;
+  File? get coverImageFile => _coverImageFile;
+  bool get isUploadingCover => _isUploadingCover;
   String get githubUrl => _user?.githubUrl ?? '';
   String get linkedinUrl => _user?.linkedinUrl ?? '';
   String get portfolioUrl => _user?.portfolioUrl ?? '';
   String get country => _user?.country ?? '';
   bool get isProfilePublic => _user?.isProfilePublic ?? true;
+
+  // ── Seller eligibility (see SellerRules — the single source of truth) ──
+  SellerEligibility get sellerEligibility => SellerRules.check(age);
+  bool get canSell => sellerEligibility == SellerEligibility.eligible;
+
+  /// True for a Seller/Both account whose date of birth was never captured
+  /// (e.g. the app was closed before Profile Setup finished). Such an account
+  /// must finish setup so the seller age rule can be applied — otherwise
+  /// simply relaunching the app would skip it.
+  bool get needsAgeVerification =>
+      _user != null &&
+      SellerRules.isSellingRole(role) &&
+      dateOfBirth == null;
+
+  /// The home-screen mode this user is actually allowed to be in right now.
+  /// Seller mode requires a selling role AND passing [SellerRules].
+  String get allowedMode =>
+      (currentMode == 'Seller' && SellerRules.isSellingRole(role) && canSell)
+          ? 'Seller'
+          : 'Buyer';
 
   /// Verified badge — never just email verification. See UserModel.isVerified.
   bool get isVerified => _user?.isVerified ?? false;
@@ -97,11 +123,6 @@ bool get isProfileComplete {
 }
   /// Controls the verified badge shown beside username.
 bool get showVerifiedBadge {
-  print("photoUrl = $photoUrl");
-  print("bio = $bio");
-  print("skills = $skills");
-  print("github = $githubUrl");
-
   return
       username.isNotEmpty &&
       bio.isNotEmpty &&
@@ -236,45 +257,67 @@ bool get showVerifiedBadge {
   /// `dateOfBirth` is intentionally NOT a parameter of [updateProfile]
   /// below: once this call succeeds, the value is permanent for the
   /// lifetime of the account.
-Future<void> completeRegistration({
-  required String username,
-  required String collegeName,
-  required DateTime dateOfBirth,
-  required String experienceLevel,
-  required List<String> skills,
-  File? profileImage,
-}) async {
+  /// [role] is only passed when Profile Setup has to downgrade a
+  /// non-eligible user from Seller/Both to Buyer.
+  Future<void> completeRegistration({
+    required String username,
+    required String collegeName,
+    required DateTime dateOfBirth,
+    required String experienceLevel,
+    required List<String> skills,
+    String? role,
+    File? profileImage,
+  }) async {
+    final current = _user;
+    if (current == null) {
+      throw Exception('User is null');
+    }
 
-  print("USER BEFORE COMPLETE: $_user");
+    // Server-of-record check for the seller age rule. The screen also
+    // checks, but this makes sure no UI path can skip it.
+    final effectiveRole = role ?? current.role;
+    if (SellerRules.isSellingRole(effectiveRole)) {
+      final eligibility =
+          SellerRules.check(SellerRules.ageFrom(dateOfBirth));
+      if (eligibility != SellerEligibility.eligible) {
+        throw SellerRestrictionException(SellerRules.explanation(eligibility));
+      }
+    }
 
-  if (_user == null) {
-  throw Exception("User is null");
-}
+    final roleChanged = role != null && role != current.role;
+    final newMode = effectiveRole == 'Seller' ? 'Seller' : 'Buyer';
 
-  notifyListeners();
+    await _firestoreService.updateUserProfile(uid, {
+      'username': username,
+      'collegeName': collegeName,
+      'dateOfBirth': Timestamp.fromDate(dateOfBirth),
+      'experienceLevel': experienceLevel,
+      'skills': skills,
+      if (roleChanged) 'role': role,
+      if (roleChanged) 'currentMode': newMode,
+    });
 
-print("Before Firestore update");
+    _user = _user!.copyWith(
+      username: username,
+      collegeName: collegeName,
+      dateOfBirth: dateOfBirth,
+      experienceLevel: experienceLevel,
+      skills: skills,
+      role: roleChanged ? role : null,
+      currentMode: roleChanged ? newMode : null,
+    );
 
-await _firestoreService.updateUserProfile(uid, {
-  'username': username,
-  'collegeName': collegeName,
-  'dateOfBirth': Timestamp.fromDate(dateOfBirth),
-  'experienceLevel': experienceLevel,
-  'skills': skills,
-});
-_user = _user!.copyWith(
-  username: username,
-  collegeName: collegeName,
-  dateOfBirth: dateOfBirth,
-  experienceLevel: experienceLevel,
-  skills: skills,
-);
-
-notifyListeners();
-
-print("After Firestore update");
-
-print("Firestore updated successfully");
+    if (roleChanged) {
+      // loadUser() prefers this saved mode over Firestore's, so keep it in
+      // step with the downgrade.
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('currentMode_$uid', newMode);
+      } catch (e) {
+        debugPrint('completeRegistration prefs error: $e');
+      }
+    }
+    notifyListeners();
 
 if (profileImage != null) {
   try {
@@ -287,9 +330,9 @@ if (profileImage != null) {
 
     _user = _user!.copyWith(photoUrl: url);
 
-    await _firestoreService.updateUserProfile(uid, {
-      'photoUrl': url,
-    });
+   await _firestoreService.updateUserProfile(uid, {
+  'profilePicUrl': url,
+});
 
     notifyListeners();
 } catch (e, s) {
@@ -306,6 +349,7 @@ if (profileImage != null) {
   void clearUser() {
     _user = null;
     _profileImageFile = null;
+    _coverImageFile = null;
     _blockedUserIds = {};
     notifyListeners();
   }
@@ -331,35 +375,56 @@ if (profileImage != null) {
   Future<void> updateRole(String newRole) async {
     if (_user == null) return;
 
-    final isSellingRole = newRole == 'Seller' || newRole == 'Both';
-    if (isSellingRole) {
-      final currentAge = age; // derived from stored dateOfBirth — see UserModel.age
-      if (currentAge == null || currentAge < 23) {
-        throw Exception('You must be 23 or older to sell on ARAH.');
+    if (SellerRules.isSellingRole(newRole)) {
+      final eligibility = sellerEligibility; // derived from stored dateOfBirth
+      if (eligibility != SellerEligibility.eligible) {
+        throw SellerRestrictionException(SellerRules.explanation(eligibility));
       }
     }
 
     // Keep currentMode in sync so the correct home screen shows right away.
     final newMode = newRole == 'Seller' ? 'Seller' : 'Buyer';
 
+    // Persist FIRST. Previously the local state was changed optimistically
+    // and a failed Firestore write was only logged, so the UI claimed a
+    // role the backend never saved. Now a failure propagates to the caller
+    // (Settings already shows it in a SnackBar) and nothing changes locally.
+    await _firestoreService.updateUserProfile(uid, {
+      'role': newRole,
+      'currentMode': newMode,
+    });
+
     _user = _user!.copyWith(role: newRole, currentMode: newMode);
     notifyListeners();
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('currentMode_$uid', newMode);
-
     try {
-      await _firestoreService.updateUserProfile(uid, {
-        'role': newRole,
-        'currentMode': newMode,
-      });
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('currentMode_$uid', newMode);
     } catch (e) {
-      debugPrint('updateRole Firestore error: $e');
+      debugPrint('updateRole prefs error: $e');
     }
   }
 
+  /// Flips which home screen a user is looking at.
+  ///
+  /// Switching INTO Seller mode is guarded: the account's role must allow
+  /// selling AND the user must pass [SellerRules]. This closes the bypass
+  /// where a Buyer (or an over-age user) could reach the Seller UI just by
+  /// choosing "Seller" at onboarding and logging in, or by calling this
+  /// directly. Throws [SellerRestrictionException] when not allowed.
   Future<void> switchMode(String mode) async {
     if (_user == null) return;
+    if (mode == 'Seller') {
+      if (!SellerRules.isSellingRole(_user!.role)) {
+        throw const SellerRestrictionException(
+            'Your account is set up as a Buyer. Change your workspace in '
+            'Settings to offer services.');
+      }
+      final eligibility = sellerEligibility;
+      if (eligibility != SellerEligibility.eligible) {
+        throw SellerRestrictionException(SellerRules.explanation(eligibility));
+      }
+    }
     _user = _user!.copyWith(currentMode: mode);
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
@@ -463,8 +528,8 @@ print("Uploading image from Registration...");
       _user = _user!.copyWith(photoUrl: url);
 
       await _firestoreService.updateUserProfile(uid, {
-        'photoUrl': url,
-      });
+  'profilePicUrl': url,
+});
 
       print("Firestore updated with image URL");
       notifyListeners();
@@ -475,6 +540,37 @@ print("Uploading image from Registration...");
     print(s);
   }
 }
+  /// Pick and upload the profile cover photo. Returns false only when the
+  /// upload/save failed (a cancelled picker counts as success).
+  Future<bool> pickAndUploadCover(ImageSource source) async {
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        imageQuality: 80,
+        maxWidth: 1600,
+      );
+      if (picked == null) return true;
+
+      _coverImageFile = File(picked.path);
+      _isUploadingCover = true;
+      notifyListeners();
+
+      final url = await _storageService.uploadCoverPicture(uid, picked.path);
+      if (_user != null) {
+        _user = _user!.copyWith(coverUrl: url);
+        await _firestoreService.updateUserProfile(uid, {'coverPicUrl': url});
+      }
+      return true;
+    } catch (e) {
+      debugPrint('pickAndUploadCover error: $e');
+      _coverImageFile = null;
+      return false;
+    } finally {
+      _isUploadingCover = false;
+      notifyListeners();
+    }
+  }
+
   // Legacy compatibility shim
   Future<void> pickImage(ImageSource source) => pickAndUploadImage(source);
 
@@ -486,7 +582,7 @@ print("Uploading image from Registration...");
       final url = await _storageService.uploadProfilePicture(uid, filePath);
       if (_user != null) {
         _user = _user!.copyWith(photoUrl: url);
-        await _firestoreService.updateUserProfile(uid, {'photoUrl': url});
+        await _firestoreService.updateUserProfile(uid, {'profilePicUrl': url});
         notifyListeners();
       }
     } catch (e) {

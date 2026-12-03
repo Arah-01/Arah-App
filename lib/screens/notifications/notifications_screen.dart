@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_scope.dart';
+import '../../app/theme/midnight_teal.dart';
 import '../../models/notification_model.dart';
 import '../../provider/notification_provider.dart';
 import '../../provider/user_provider.dart';
@@ -10,6 +11,7 @@ import '../../provider/user_provider.dart';
 import '../chat/chat_list_screen.dart';
 import '../chat/chat_screen.dart';
 import '../orders/my_orders_screen.dart';
+import 'notification_widgets.dart';
 
 class NotificationsScreen extends StatelessWidget {
   const NotificationsScreen({super.key});
@@ -18,69 +20,71 @@ class NotificationsScreen extends StatelessWidget {
     switch (type) {
       case 'opportunity':
         return Icons.work_outline;
-
       case 'application':
         return Icons.person_add_alt_1_outlined;
-
       case 'accepted':
         return Icons.check_circle_outline;
-
       case 'rejected':
         return Icons.cancel_outlined;
-
       case 'message':
         return Icons.chat_bubble_outline;
-
       case 'task_update':
         return Icons.update;
-
       case 'payment':
         return Icons.lock_outline;
-
       case 'delivered':
         return Icons.local_shipping_outlined;
-
       case 'released':
         return Icons.payments_outlined;
-
       case 'refunded':
         return Icons.replay_outlined;
-
       default:
         return Icons.notifications_none;
     }
   }
 
-  Color _colorForType(
-    BuildContext context,
-    String type,
-  ) {
-    final colors = AppTheme.colorsOf(context);
-
+  Color _colorForType(String type) {
     switch (type) {
       case 'accepted':
-        return colors.success;
-
-      case 'rejected':
-        return colors.error;
-
-      case 'task_update':
-        return colors.warning;
-
-      case 'payment':
-        return colors.info;
-
-      case 'delivered':
-        return colors.warning;
-
       case 'released':
-        return colors.success;
-
+        return MT.sage;
+      case 'rejected':
       case 'refunded':
-        return colors.error;
-
+        return MT.error;
+      case 'task_update':
+      case 'delivered':
+        return MT.champagne;
+      case 'payment':
+        return MT.sage;
       default:
-        return Theme.of(context).colorScheme.primary;
+        return MT.champagne;
+    }
+  }
+
+  String _labelForType(String type) {
+    switch (type) {
+      case 'opportunity':
+        return 'Opportunity';
+      case 'application':
+        return 'Application';
+      case 'accepted':
+        return 'Accepted';
+      case 'rejected':
+        return 'Rejected';
+      case 'message':
+        return 'Message';
+      case 'task_update':
+        return 'Task update';
+      case 'payment':
+        return 'Payment';
+      case 'delivered':
+        return 'Delivered';
+      case 'released':
+        return 'Released';
+      case 'refunded':
+        return 'Refunded';
+      default:
+        return 'Notification';
     }
   }
 
@@ -88,23 +92,25 @@ class NotificationsScreen extends StatelessWidget {
     final now = DateTime.now();
     final diff = now.difference(dt);
 
-    if (diff.inMinutes < 1) {
-      return 'Just now';
-    }
-
-    if (diff.inMinutes < 60) {
-      return '${diff.inMinutes}m ago';
-    }
-
-    if (diff.inHours < 24) {
-      return '${diff.inHours}h ago';
-    }
-
-    if (diff.inDays < 7) {
-      return '${diff.inDays}d ago';
-    }
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
 
     return DateFormat('MMM d').format(dt);
+  }
+
+  /// Calendar-day bucket used for grouping.
+  String _groupFor(DateTime dt) {
+    final now = DateTime.now();
+    final today = DateTime.utc(now.year, now.month, now.day);
+    final day = DateTime.utc(dt.year, dt.month, dt.day);
+    final days = today.difference(day).inDays;
+
+    if (days <= 0) return 'Today';
+    if (days == 1) return 'Yesterday';
+    if (days < 7) return 'This week';
+    return 'Earlier';
   }
 
   void _handleTap(
@@ -180,376 +186,162 @@ class NotificationsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final provider =
-        context.watch<NotificationProvider>();
+    final provider = context.watch<NotificationProvider>();
+    final unread = provider.unreadCount;
+    final compact = MediaQuery.sizeOf(context).width < 360;
 
-    final colors =
-        AppTheme.colorsOf(context);
-
-    return Scaffold(
-      backgroundColor:
-          Theme.of(context).scaffoldBackgroundColor,
-
-      appBar: AppBar(
-        backgroundColor:
-            Theme.of(context).scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        elevation: 0,
-
-        title: Text(
-          'Notifications',
-          style: TextStyle(
-            color: Theme.of(context)
-                .textTheme
-                .bodyLarge
-                ?.color,
-            fontWeight: FontWeight.bold,
-            fontSize: 20,
-          ),
-        ),
-        actions: [
-          if (provider.unreadCount > 0)
-            TextButton(
-              onPressed: () =>
-                  context.read<NotificationProvider>().markAllAsRead(),
-              child: const Text(
-                'Mark all read',
+    return Theme(
+      data: MTScope.theme,
+      child: Scaffold(
+        backgroundColor: MT.bg,
+        appBar: AppBar(
+          backgroundColor: MT.bg,
+          surfaceTintColor: Colors.transparent,
+          scrolledUnderElevation: 0,
+          elevation: 0,
+          toolbarHeight: 68,
+          titleSpacing: 0,
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Notifications',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: AppTheme.arahPurple,
+                  fontFamily: MT.font,
+                  color: MT.text,
                   fontWeight: FontWeight.w600,
+                  fontSize: 20,
                 ),
               ),
+              if (!provider.isLoading && !provider.hasError)
+                Text(
+                  unread > 0 ? '$unread unread' : 'All caught up',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MT.caption.copyWith(
+                    color: unread > 0 ? MT.champagne : MT.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            if (unread > 0)
+              compact
+                  ? IconButton(
+                      tooltip: 'Mark all read',
+                      onPressed: () =>
+                          context.read<NotificationProvider>().markAllAsRead(),
+                      icon: const Icon(
+                        Icons.done_all_rounded,
+                        color: MT.champagne,
+                      ),
+                    )
+                  : TextButton.icon(
+                      onPressed: () =>
+                          context.read<NotificationProvider>().markAllAsRead(),
+                      icon: const Icon(Icons.done_all_rounded, size: 18),
+                      label: const Text('Mark all read'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: MT.champagne,
+                        textStyle: const TextStyle(
+                          fontFamily: MT.font,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+            const SizedBox(width: 8),
+          ],
+        ),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: _buildBody(context, provider),
             ),
-          const SizedBox(width: 4),
-        ],
-      ),
-
-      body: SafeArea(
-        child: _buildBody(
-          context,
-          provider,
-          colors,
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildBody(
-    BuildContext context,
-    NotificationProvider provider,
-    AppColors colors,
-  ) {
+  Widget _buildBody(BuildContext context, NotificationProvider provider) {
     if (provider.isLoading) {
-      return const Center(
-        child: CircularProgressIndicator(
-          color: AppTheme.arahPurple,
-        ),
-      );
+      return const NotificationsSkeleton();
     }
 
     if (provider.hasError) {
-      return Center(
-        child: Padding(
-          padding:
-              const EdgeInsets.symmetric(horizontal: 32),
-
-          child: Column(
-            mainAxisAlignment:
-                MainAxisAlignment.center,
-
-            children: [
-              Icon(
-                Icons.error_outline,
-                size: 48,
-                color: colors.error,
-              ),
-
-              const SizedBox(height: 12),
-
-              Text(
-                "Couldn't load notifications",
-                style: TextStyle(
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyLarge
-                      ?.color,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 15,
-                ),
-              ),
-
-              const SizedBox(height: 6),
-
-              Text(
-                'Check your connection and try again.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: colors.secondaryText,
-                  fontSize: 13,
-                ),
-              ),
-
-              const SizedBox(height: 16),
-
-              ElevatedButton(
-                onPressed: provider.retry,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor:
-                      AppTheme.arahPurple,
-                  foregroundColor: Colors.white,
-                  shape:
-                      RoundedRectangleBorder(
-                    borderRadius:
-                        BorderRadius.circular(8),
-                  ),
-                ),
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
+      return NotificationStateView(
+        icon: Icons.cloud_off_rounded,
+        accent: MT.error,
+        title: "Couldn't load notifications",
+        subtitle: 'Check your connection and try again.',
+        actionLabel: 'Retry',
+        onAction: provider.retry,
       );
     }
 
     if (provider.notifications.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment:
-              MainAxisAlignment.center,
-
-          children: [
-            Icon(
-              Icons.notifications_none,
-              size: 56,
-              color: colors.secondaryText,
-            ),
-
-            const SizedBox(height: 12),
-
-            Text(
-              'No Notifications',
-              style: TextStyle(
-                color: Theme.of(context)
-                    .textTheme
-                    .bodyLarge
-                    ?.color,
-                fontWeight: FontWeight.w600,
-                fontSize: 16,
-              ),
-            ),
-
-            const SizedBox(height: 4),
-
-            Text(
-              "You're all caught up.",
-              style: TextStyle(
-                color: colors.secondaryText,
-                fontSize: 13,
-              ),
-            ),
-          ],
-        ),
+      return const NotificationStateView(
+        icon: Icons.notifications_none_rounded,
+        title: 'No notifications yet',
+        subtitle:
+            "You're all caught up. Updates about your orders, messages and "
+            'opportunities will show up here.',
       );
     }
 
+    // Flatten into section headers + cards, preserving provider order.
+    final items = <Object>[];
+    String? currentGroup;
+    for (final n in provider.notifications) {
+      final group = _groupFor(n.createdAt);
+      if (group != currentGroup) {
+        currentGroup = group;
+        items.add(group);
+      }
+      items.add(n);
+    }
+
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 8,
-      ),
-
-      itemCount: provider.notifications.length,
-
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      itemCount: items.length,
       itemBuilder: (context, index) {
-        final notification =
-            provider.notifications[index];
+        final item = items[index];
 
-        final typeColor =
-            _colorForType(
-          context,
-          notification.type,
-        );
-
-        final isUnread =
-            !notification.isRead;
-
-        final isMessage =
-            notification.type == 'message';
-
-        String displayMessage;
-
-        if (isMessage) {
-          final sender =
-              notification.senderName ?? 'User';
-
-          if (notification.messageCount > 1) {
-            displayMessage =
-                'You have ${notification.messageCount} new messages from $sender';
-          } else {
-            displayMessage =
-                'You have a new message from $sender';
-          }
-        } else {
-          displayMessage =
-              notification.message;
+        if (item is String) {
+          return NotificationSectionHeader(label: item);
         }
 
-        return Container(
-          margin:
-              const EdgeInsets.only(bottom: 10),
+        final notification = item as NotificationModel;
+        final isMessage = notification.type == 'message';
 
-          decoration: BoxDecoration(
-            color: isUnread
-                ? AppTheme.arahPurple
-                    .withOpacity(0.06)
-                : Theme.of(context).cardColor,
+        String displayMessage;
+        if (isMessage) {
+          final sender = notification.senderName ?? 'User';
+          final count = notification.messageCount;
+          displayMessage = count > 1
+              ? 'You have $count new messages from $sender'
+              : 'You have a new message from $sender';
+        } else {
+          displayMessage = notification.message;
+        }
 
-            borderRadius:
-                BorderRadius.circular(14),
-
-            border: Border.all(
-              color: isUnread
-                  ? AppTheme.arahPurple
-                      .withOpacity(0.25)
-                  : colors.border,
-            ),
-          ),
-
-          child: Material(
-            color: Colors.transparent,
-
-            borderRadius:
-                BorderRadius.circular(14),
-
-            child: InkWell(
-              borderRadius:
-                  BorderRadius.circular(14),
-
-              onTap: () => _handleTap(
-                context,
-                notification,
-              ),
-
-              child: Padding(
-                padding:
-                    const EdgeInsets.all(14),
-
-                child: Row(
-                  crossAxisAlignment:
-                      CrossAxisAlignment.start,
-
-                  children: [
-                    CircleAvatar(
-                      radius: 20,
-
-                      backgroundColor:
-                          typeColor
-                              .withOpacity(0.12),
-
-                      child: Icon(
-                        _iconForType(
-                          notification.type,
-                        ),
-                        color: typeColor,
-                        size: 20,
-                      ),
-                    ),
-
-                    const SizedBox(width: 12),
-
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment:
-                            CrossAxisAlignment.start,
-
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  notification.type ==
-                                          'message'
-                                      ? 'New Messages'
-                                      : notification.title,
-
-                                  style: TextStyle(
-                                    color: Theme.of(
-                                            context)
-                                        .textTheme
-                                        .bodyLarge
-                                        ?.color,
-
-                                    fontWeight:
-                                        isUnread
-                                            ? FontWeight.bold
-                                            : FontWeight.w500,
-
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ),
-
-                              if (isUnread)
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  margin:
-                                      const EdgeInsets.only(
-                                    left: 8,
-                                    top: 4,
-                                  ),
-
-                                  decoration:
-                                      const BoxDecoration(
-                                    color: AppTheme
-                                        .arahPurple,
-                                    shape:
-                                        BoxShape.circle,
-                                  ),
-                                ),
-                            ],
-                          ),
-
-                          const SizedBox(height: 4),
-
-                          Text(
-                            displayMessage,
-
-                            maxLines: 2,
-                            overflow:
-                                TextOverflow.ellipsis,
-
-                            style: TextStyle(
-                              color:
-                                  colors.secondaryText,
-                              fontSize: 13,
-                              height: 1.35,
-                            ),
-                          ),
-
-                          const SizedBox(height: 6),
-
-                          Text(
-                            _formatTimestamp(
-                              notification.createdAt,
-                            ),
-
-                            style: TextStyle(
-                              color: colors
-                                  .secondaryText
-                                  .withOpacity(0.8),
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+        return NotificationCard(
+          key: ValueKey(notification.id),
+          icon: _iconForType(notification.type),
+          accent: _colorForType(notification.type),
+          categoryLabel: _labelForType(notification.type),
+          title: isMessage ? 'New Messages' : notification.title,
+          message: displayMessage,
+          timestamp: _formatTimestamp(notification.createdAt),
+          isUnread: !notification.isRead,
+          badgeCount: isMessage ? notification.messageCount : 0,
+          onTap: () => _handleTap(context, notification),
         );
       },
     );

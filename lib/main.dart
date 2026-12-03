@@ -18,7 +18,6 @@ import 'screens/home/seller_home_screen.dart';
 import 'screens/onboarding/profile_setup_screen.dart';
 import 'screens/onboarding/role_selection_screen.dart';
 import 'firebase_options.dart';
-import 'package:arah_app/screens/auth/login_screen.dart';
 import 'screens/splash/splash_host.dart';
 import 'dev/setup_preview_gate.dart'; // PREVIEW (temporary)
 import 'app/widgets/brand/arah_ui.dart';

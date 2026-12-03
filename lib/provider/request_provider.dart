@@ -59,18 +59,20 @@ class RequestProvider with ChangeNotifier {
       final docRef = FirebaseFirestore.instance.collection('tasks').doc();
       final taskId = docRef.id;
 
-      // Upload files to Firebase Storage
+      // Upload task attachments to Cloudinary
       final List<String> fileUrls = [];
-      for (var file in _attachedFiles) {
-        if (file.path != null) {
-          try {
-            final url = await storageService.uploadTaskAttachment(taskId, file.path!);
-            fileUrls.add(url);
-          } catch (e) {
-            debugPrint('Firebase Storage upload failed, falling back to local path: $e');
-            fileUrls.add(file.path!);
-          }
+
+      for (final file in _attachedFiles) {
+        if (file.path == null) {
+          throw Exception('Unable to access one of the attached files.');
         }
+
+        final url = await storageService.uploadTaskAttachment(
+          taskId,
+          file.path!,
+        );
+
+        fileUrls.add(url);
       }
 
       // Construct Task Map

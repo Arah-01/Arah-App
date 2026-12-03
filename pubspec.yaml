@@ -35,7 +35,6 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   cloud_firestore: ^5.6.0
-  firebase_storage: ^12.0.0
   firebase_core: ^3.10.0
   firebase_auth: ^5.4.0
   image_picker: ^1.2.3
@@ -46,6 +45,8 @@ dependencies:
   url_launcher: ^6.3.0
   open_file: ^3.3.2
   country_picker: ^2.0.28
+  cloudinary_public: ^0.23.1
+  dio: ^5.11.1
 
 dev_dependencies:
   flutter_test:
@@ -106,7 +107,9 @@ flutter:
 flutter_launcher_icons:
   android: true
   ios: true
-  image_path: "assets/images/Arah_logo.png"
+  image_path: "assets/images/icon_legacy.png"
   min_sdk_android: 21
-  # adaptive_icon_background: "#F2F0F6"
-  # adaptive_icon_foreground: "assets/images/Arah_logo.png"
+
+  adaptive_icon_background: "assets/images/icon_background.png"
+  adaptive_icon_foreground: "assets/images/icon_foreground.png"
+  adaptive_icon_monochrome: "assets/images/icon_monochrome.png"

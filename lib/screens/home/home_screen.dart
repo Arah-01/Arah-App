@@ -92,6 +92,14 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
     context.read<HomeProvider>().resetFilters();
   }
 
+  /// Empty-state action: drop category, sub-category and Filters-sheet
+  /// options but keep what the user typed in the search bar.
+  void _clearFilterOptions() {
+    final home = context.read<HomeProvider>();
+    home.selectCategory('All'); // also clears the sub-category
+    home.updateSheetFilters(); // price range + skill back to "Any"
+  }
+
   Future<void> _refresh() async {
     final home = context.read<HomeProvider>();
     home.subscribeToOpenTasks(excludeUserId: context.read<UserProvider>().uid);
@@ -171,9 +179,10 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
     final isLoading = home.isLoadingTasks && home.allTasks.isEmpty;
     final hasError = home.hasLoadError;
     final showError = hasError && tasks.isEmpty;
-    final hasFilters = home.selectedCategory != 'All' ||
-        home.searchQuery.trim().isNotEmpty ||
-        home.sheetFilterCount > 0;
+    final hasSearch = home.searchQuery.trim().isNotEmpty;
+    final hasFilterOptions =
+        home.selectedCategory != 'All' || home.sheetFilterCount > 0;
+    final hasFilters = hasSearch || hasFilterOptions;
 
     final activeOrders = orders.activeOrders;
     final needsAction = activeOrders
@@ -300,6 +309,8 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
                       isLoading: isLoading,
                       showError: showError,
                       hasFilters: hasFilters,
+                      hasSearch: hasSearch,
+                      hasFilterOptions: hasFilterOptions,
                       currentUid: user.uid,
                       hPad: hPad,
                     ),
@@ -321,6 +332,8 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
     required bool isLoading,
     required bool showError,
     required bool hasFilters,
+    required bool hasSearch,
+    required bool hasFilterOptions,
     required String currentUid,
     required double hPad,
   }) {
@@ -343,7 +356,11 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
         SliverToBoxAdapter(
           child: BuyerEmptyState(
             filtered: hasFilters,
-            onClearFilters: _clearAllFilters,
+            hasSearch: hasSearch,
+            hasFilters: hasFilterOptions,
+            onBroadenSearch: _clearSearch,
+            onClearFilters: _clearFilterOptions,
+            onExploreAll: _clearAllFilters,
             onPostTask: () => _push(const CreateRequestScreen()),
           ),
         ),

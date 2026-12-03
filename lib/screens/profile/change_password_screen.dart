@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_motion.dart';
+import '../../app/widgets/brand/arah_settings.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 
 class ChangePasswordScreen extends StatefulWidget {
   const ChangePasswordScreen({super.key});
@@ -9,23 +12,11 @@ class ChangePasswordScreen extends StatefulWidget {
 }
 
 class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
-
   final _formKey = GlobalKey<FormState>();
 
   final currentPasswordController = TextEditingController();
   final newPasswordController = TextEditingController();
   final confirmPasswordController = TextEditingController();
-
-
-  bool obscureCurrent = true;
-  bool obscureNew = true;
-  bool obscureConfirm = true;
-
-
-  Color get primaryPurple => Theme.of(context).colorScheme.primary;
-  Color get lightPurpleBg => Theme.of(context).colorScheme.primary.withOpacity(0.08);
-  Color get lightIconBg => AppTheme.colorsOf(context).chipBackground;
-
 
   @override
   void dispose() {
@@ -35,426 +26,202 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
     super.dispose();
   }
 
-
-  void updatePassword(){
-
-    if(!_formKey.currentState!.validate()) return;
-
-    if(newPasswordController.text != confirmPasswordController.text){
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Passwords don't match"),
-        ),
-      );
-
+  void updatePassword() {
+    if (!_formKey.currentState!.validate()) {
+      arahScrollToFirstError(_formKey.currentContext!);
       return;
     }
 
+    if (newPasswordController.text != confirmPasswordController.text) {
+      arahShowToast(
+        context,
+        "Passwords don't match",
+        isError: true,
+        abovePinnedBar: true,
+      );
+      return;
+    }
 
     // Firebase update password will be here
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Password updated successfully"),
-      ),
+    arahShowToast(
+      context,
+      'Password updated successfully',
+      abovePinnedBar: true,
     );
-
   }
 
-
+  String? _validatePassword(String? value) {
+    if (value == null || value.isEmpty) {
+      return 'Required';
+    }
+    if (value.length < 6) {
+      return 'Minimum 6 characters';
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
-
-    return Scaffold(
-
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-
-      appBar: AppBar(
-
-automaticallyImplyLeading: false,
-  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-  surfaceTintColor: Colors.transparent,
-  scrolledUnderElevation: 0,
-  elevation: 0,
-
-
-        leading: IconButton(
-          icon: Icon(
-            Icons.arrow_back,
-            color: Theme.of(context).appBarTheme.iconTheme?.color,
-          ),
-          onPressed: ()=>Navigator.pop(context),
-        ),
-
-
-        title: Text(
-          "Change Password",
-          style: TextStyle(
-            color: Theme.of(context).textTheme.bodyLarge?.color,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-
-        centerTitle: true,
-
-      ),
-
-
-
-      body: SingleChildScrollView(
-
-        padding: const EdgeInsets.all(24),
-
-        child: Form(
-
-          key: _formKey,
-
-          child: Column(
-
-            children: [
-
-
-              Container(
-
-                height:90,
-                width:90,
-
-                decoration: BoxDecoration(
-                  color:lightPurpleBg,
-                  shape:BoxShape.circle,
-                ),
-
-                child: Icon(
-                  Icons.lock,
-                  size:40,
-                  color:primaryPurple,
-                ),
-
+    return ArahScaffold(
+      body: Column(
+        children: [
+          const ArahSettingsHeader(title: 'Change Password'),
+          Expanded(
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(
+                MT.pageHPadding,
+                MT.s16,
+                MT.pageHPadding,
+                MT.s32,
               ),
-
-
-              const SizedBox(height:20),
-
-
-
-              Text(
-                "Keep your account secure",
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                ),
-              ),
-
-
-              const SizedBox(height:8),
-
-
-              Text(
-                "Choose a strong password and don’t share it\nwith anyone.",
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyMedium?.color,
-                ),
-              ),
-
-
-
-              const SizedBox(height:28),
-
-
-
-              _passwordField(
-                label:"Current Password",
-                hint:"Enter your current password",
-                controller:currentPasswordController,
-                obscure:obscureCurrent,
-                toggle:(){
-                  setState(() {
-                    obscureCurrent=!obscureCurrent;
-                  });
-                },
-              ),
-
-
-              const SizedBox(height:16),
-
-
-
-              _passwordField(
-                label:"New Password",
-                hint:"Enter your new password",
-                controller:newPasswordController,
-                obscure:obscureNew,
-                toggle:(){
-                  setState(() {
-                    obscureNew=!obscureNew;
-                  });
-                },
-              ),
-
-
-
-              const SizedBox(height:12),
-
-
-
-              _strengthIndicator(),
-
-
-
-              const SizedBox(height:12),
-
-
-
-              _passwordField(
-                label:"Confirm New Password",
-                hint:"Re-enter your new password",
-                controller:confirmPasswordController,
-                obscure:obscureConfirm,
-                toggle:(){
-                  setState(() {
-                    obscureConfirm=!obscureConfirm;
-                  });
-                },
-              ),
-
-
-
-              const SizedBox(height:20),
-
-
-
-              Container(
-
-                padding:const EdgeInsets.all(16),
-
-                decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? lightIconBg.withOpacity(0.12)
-                      : lightIconBg,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-
-                child:Row(
-
-                  children:[
-
-                    Icon(
-                      Icons.shield_outlined,
-                      color:primaryPurple,
-                    ),
-
-                    const SizedBox(width:12),
-
-
-                    Expanded(
-
-                      child: Text(
-                        "Password must be at least 6 characters long.",
-                        style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyMedium?.color,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: Form(
+                    key: _formKey,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Keep your account secure',
+                          style: MT.display.copyWith(fontSize: 26),
                         ),
-                      ),
-
-                    )
-
-                  ],
-
-                ),
-
-              ),
-
-
-
-              const SizedBox(height:24),
-
-
-
-              SizedBox(
-
-                width:double.infinity,
-                height:56,
-
-                child:ElevatedButton(
-
-                  onPressed:updatePassword,
-
-                  style:ElevatedButton.styleFrom(
-                    backgroundColor:primaryPurple,
-                    shape:RoundedRectangleBorder(
-                      borderRadius:BorderRadius.circular(16),
+                        const SizedBox(height: MT.s8),
+                        const Text(
+                          'Choose a strong password and don’t share it '
+                          'with anyone.',
+                          style: MT.body,
+                        ),
+                        const SizedBox(height: 28),
+                        ArahPasswordField(
+                          controller: currentPasswordController,
+                          label: 'Current Password',
+                          hint: 'Enter your current password',
+                          textInputAction: TextInputAction.next,
+                          validator: _validatePassword,
+                        ),
+                        const SizedBox(height: 28),
+                        ArahPasswordField(
+                          controller: newPasswordController,
+                          label: 'New Password',
+                          hint: 'Enter your new password',
+                          textInputAction: TextInputAction.next,
+                          validator: _validatePassword,
+                          onChanged: (_) => setState(() {}),
+                          scrollPadding: const EdgeInsets.only(bottom: 120),
+                        ),
+                        const SizedBox(height: MT.s12),
+                        _StrengthMeter(length: newPasswordController.text.length),
+                        const SizedBox(height: 20),
+                        ArahPasswordField(
+                          controller: confirmPasswordController,
+                          label: 'Confirm New Password',
+                          hint: 'Re-enter your new password',
+                          textInputAction: TextInputAction.done,
+                          validator: _validatePassword,
+                          onSubmitted: (_) => updatePassword(),
+                        ),
+                      ],
                     ),
                   ),
-
-
-                  child:const Text(
-                    "Update Password",
-                    style:TextStyle(
-                      color:Colors.white,
-                      fontSize:16,
-                      fontWeight:FontWeight.bold,
-                    ),
-                  ),
-
                 ),
-
               ),
-
-            ],
-
+            ),
           ),
-
-        ),
-
+          ArahStickyActionBar(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: ArahPrimaryButton(
+                  label: 'Update Password',
+                  onPressed: updatePassword,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
-
     );
-
   }
-
-
-
-
-
-Widget _passwordField({
-
- required String label,
- required String hint,
- required TextEditingController controller,
- required bool obscure,
- required VoidCallback toggle,
-
-}){
-
-
-return Container(
-
-padding:const EdgeInsets.symmetric(horizontal:12),
-
-decoration:BoxDecoration(
-
-color: Theme.of(context).cardColor,
-
-borderRadius: BorderRadius.circular(16),
-
-border: Border.all(
-color: Theme.of(context).dividerColor,
-),
-
-),
-
-
-child:TextFormField(
-
-controller:controller,
-
-obscureText:obscure,
-
-
-validator:(value){
-
-if(value==null || value.isEmpty){
-
-return "Required";
-
 }
 
-if(value.length<6){
+/// Strength bar + the minimum-length requirement, which ticks off live.
+/// Levels are unchanged: under 6 characters is Weak, under 10 Medium,
+/// otherwise Strong.
+class _StrengthMeter extends StatelessWidget {
+  const _StrengthMeter({required this.length});
 
-return "Minimum 6 characters";
+  final int length;
 
-}
+  @override
+  Widget build(BuildContext context) {
+    final met = length >= 6;
+    final (label, color) = length < 6
+        ? ('Weak', MT.error)
+        : length < 10
+            ? ('Medium', MT.champagne)
+            : ('Strong', MT.sage);
 
-return null;
-
-},
-
-
-decoration:InputDecoration(
-
-labelText:label,
-
-hintText:hint,
-
-border:InputBorder.none,
-
-
-suffixIcon:IconButton(
-
-icon:Icon(
-
-obscure
-? Icons.visibility_outlined
-: Icons.visibility_off_outlined,
-
-),
-
-onPressed:toggle,
-
-),
-
-),
-
-),
-
-);
-
-}
-
-
-
-
-
-Widget _strengthIndicator(){
-
-final length=newPasswordController.text.length;
-
-
-return Row(
-
-children:[
-
-Expanded(
-
-child:LinearProgressIndicator(
-
-value:length/12,
-
-minHeight:5,
-
-backgroundColor: Theme.of(context).dividerColor,
-
-color:primaryPurple,
-
-),
-
-),
-
-
-const SizedBox(width:10),
-
-
-Text(
-length<6
-?"Weak"
-:length<10
-?"Medium"
-:"Strong",
-
-style: TextStyle(
-fontWeight: FontWeight.bold,
-color: Theme.of(context).textTheme.bodyLarge?.color,
-),
-
-)
-
-],
-
-);
-
-}
-
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(end: (length / 12).clamp(0.0, 1.0)),
+                  duration: arahDuration(context, 250),
+                  curve: Curves.easeOut,
+                  builder: (context, value, _) => LinearProgressIndicator(
+                    value: value,
+                    minHeight: 5,
+                    backgroundColor: MT.border,
+                    color: color,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: MT.s12),
+            SizedBox(
+              width: 56,
+              child: Text(
+                length == 0 ? '' : label,
+                textAlign: TextAlign.end,
+                style: MT.label.copyWith(color: color),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: MT.s12),
+        Row(
+          children: [
+            AnimatedSwitcher(
+              duration: arahDuration(context, 180),
+              child: Icon(
+                met
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                key: ValueKey(met),
+                size: 18,
+                color: met ? MT.champagne : MT.textSecondary,
+              ),
+            ),
+            const SizedBox(width: MT.s8),
+            const Expanded(
+              child: Text(
+                'Password must be at least 6 characters long.',
+                style: MT.caption,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 }

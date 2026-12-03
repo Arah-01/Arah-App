@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../theme/midnight_teal.dart';
 import '../../brand/arah_logo.dart';
+import 'arah_motion.dart';
 /// Midnight Teal design-system components for the pre-Home flow.
 /// All colors / radii / sizes come from [MT]; screens never hardcode them.
 
@@ -25,7 +26,7 @@ class ArahScaffold extends StatelessWidget {
               gradient: RadialGradient(
                 center: Alignment(0, -1.1),
                 radius: 1.0,
-                colors: [Color(0xFF0F3A3D), MT.bg],
+                colors: [MT.bgGlow, MT.bg],
               ),
             ),
             child: safeArea ? SafeArea(child: body) : body,
@@ -178,6 +179,21 @@ class ArahTextField extends StatelessWidget {
   final void Function(String)? onSubmitted;
   final Iterable<String>? autofillHints;
   final bool enabled;
+
+  /// Extra room kept around the field when the keyboard opens and the page
+  /// scrolls it into view. Use a large bottom value on fields that show
+  /// helper rows underneath (e.g. password requirements).
+  final EdgeInsets? scrollPadding;
+
+  /// Optional multi-line / length / input behaviour. All default to the
+  /// previous single-line behaviour, so existing screens are unaffected.
+  final int? maxLines;
+  final int? minLines;
+  final int? maxLength;
+  final List<TextInputFormatter>? inputFormatters;
+  final TextCapitalization textCapitalization;
+  final bool autocorrect;
+  final bool autofocus;
   const ArahTextField({
     super.key,
     this.controller,
@@ -193,6 +209,14 @@ class ArahTextField extends StatelessWidget {
     this.onSubmitted,
     this.autofillHints,
     this.enabled = true,
+    this.scrollPadding,
+    this.maxLines = 1,
+    this.minLines,
+    this.maxLength,
+    this.inputFormatters,
+    this.textCapitalization = TextCapitalization.none,
+    this.autocorrect = true,
+    this.autofocus = false,
   });
 
   @override
@@ -205,6 +229,7 @@ class ArahTextField extends StatelessWidget {
           child: Text(label, style: MT.label),
         ),
         TextFormField(
+          scrollPadding: scrollPadding ?? const EdgeInsets.all(20.0),
           controller: controller,
           enabled: enabled,
           obscureText: obscure,
@@ -214,6 +239,14 @@ class ArahTextField extends StatelessWidget {
           onChanged: onChanged,
           onFieldSubmitted: onSubmitted,
           autofillHints: autofillHints,
+          // A password field is always single-line (Flutter asserts on this).
+          maxLines: obscure ? 1 : maxLines,
+          minLines: obscure ? null : minLines,
+          maxLength: maxLength,
+          inputFormatters: inputFormatters,
+          textCapitalization: textCapitalization,
+          autocorrect: autocorrect,
+          autofocus: autofocus,
           cursorColor: MT.champagne,
           style: const TextStyle(
               fontFamily: MT.font, fontSize: 15, color: MT.text),
@@ -221,6 +254,7 @@ class ArahTextField extends StatelessWidget {
             hintText: hint,
             prefixIcon: icon == null ? null : Icon(icon, size: 20),
             suffixIcon: suffixIcon,
+            counterStyle: MT.caption,
             constraints: const BoxConstraints(minHeight: MT.fieldHeight),
           ),
         ),
@@ -238,6 +272,7 @@ class ArahPasswordField extends StatefulWidget {
   final String? Function(String?)? validator;
   final void Function(String)? onChanged;
   final void Function(String)? onSubmitted;
+  final EdgeInsets? scrollPadding;
   const ArahPasswordField({
     super.key,
     this.controller,
@@ -247,6 +282,7 @@ class ArahPasswordField extends StatefulWidget {
     this.validator,
     this.onChanged,
     this.onSubmitted,
+    this.scrollPadding,
   });
 
   @override
@@ -267,6 +303,7 @@ class _ArahPasswordFieldState extends State<ArahPasswordField> {
       validator: widget.validator,
       onChanged: widget.onChanged,
       onSubmitted: widget.onSubmitted,
+      scrollPadding: widget.scrollPadding,
       autofillHints: const [AutofillHints.password],
       suffixIcon: IconButton(
         tooltip: _obscure ? 'Show password' : 'Hide password',
@@ -429,4 +466,253 @@ class ArahErrorView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Selectable pill for categories and filters (promoted from Buyer Home's
+/// private `_Pill`, so Buyer and Seller Home share one look).
+///
+/// Selected = elevated fill, sage border, brighter bolder label. Fill, border
+/// and label cross-fade over 160ms (instant under reduced motion).
+/// [leading] / [trailing] are optional small widgets (icon, clear button).
+class ArahChoicePill extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final bool compact;
+  final VoidCallback onTap;
+  final Widget? leading;
+  final Widget? trailing;
+
+  const ArahChoicePill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.compact = false,
+    this.leading,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = selected ? MT.text : MT.textSecondary;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: label,
+        excludeSemantics: true,
+        child: Material(
+          animationDuration: arahDuration(context, 160),
+          color: selected ? MT.elevated : Colors.transparent,
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: selected ? MT.sage.withValues(alpha: 0.55) : MT.border,
+            ),
+          ),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: onTap,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 14 : 18,
+                vertical: compact ? 8 : 11,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (leading != null) ...[leading!, const SizedBox(width: 6)],
+                  AnimatedDefaultTextStyle(
+                    duration: arahDuration(context, 160),
+                    style: MT.label.copyWith(
+                      fontSize: compact ? 12.5 : 13.5,
+                      fontWeight:
+                          selected ? FontWeight.w600 : FontWeight.w500,
+                      color: fg,
+                    ),
+                    child: Text(label),
+                  ),
+                  if (trailing != null) ...[
+                    const SizedBox(width: 6),
+                    trailing!,
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Centered icon + title + message + one or more actions. Used for the
+/// empty / error states of the home feeds (promoted from Buyer Home's
+/// private `_CenteredState`, now with a list of actions).
+class ArahStateView extends StatelessWidget {
+  final Widget icon;
+  final String title;
+  final String message;
+  final List<Widget> actions;
+
+  const ArahStateView({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.actions = const [],
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(32, 24, 32, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          icon,
+          const SizedBox(height: 16),
+          Text(title, style: MT.title, textAlign: TextAlign.center),
+          const SizedBox(height: 8),
+          Text(message, style: MT.body, textAlign: TextAlign.center),
+          if (actions.isNotEmpty) const SizedBox(height: 24),
+          for (var i = 0; i < actions.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: actions[i],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Bottom action area for forms. Place it as the LAST child of a Column
+/// inside the Scaffold body, under an Expanded scroll view:
+///
+///     Column(children: [Expanded(child: SingleChildScrollView(...)),
+///                       ArahStickyActionBar(child: ArahPrimaryButton(...))])
+///
+/// The Scaffold shrinks its body when the keyboard opens, so the bar rides
+/// directly above the keyboard and the scroll view above it shrinks too:
+/// the button is always visible and never covers a field.
+class ArahStickyActionBar extends StatelessWidget {
+  final Widget child;
+  const ArahStickyActionBar({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: MT.bg,
+        border: Border(top: BorderSide(color: MT.border)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+            MT.pageHPadding, 12, MT.pageHPadding, 12),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// "Nothing matches" state for a search / filtered task feed (Buyer and
+/// Seller Home). Offers only the actions that apply to what is narrowing the
+/// list:
+///  - search text active  -> "Try a broader search" (clears the text only)
+///  - category / filters  -> "Clear filters" (keeps the search text)
+///  - both                -> plus "Explore all tasks" (resets everything)
+class ArahNoResultsState extends StatelessWidget {
+  final bool hasSearch;
+
+  /// Category, sub-category or Filters-sheet options are active.
+  final bool hasFilters;
+  final VoidCallback onBroadenSearch;
+  final VoidCallback onClearFilters;
+  final VoidCallback onExploreAll;
+
+  const ArahNoResultsState({
+    super.key,
+    required this.hasSearch,
+    required this.hasFilters,
+    required this.onBroadenSearch,
+    required this.onClearFilters,
+    required this.onExploreAll,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final actions = <Widget>[
+      if (hasSearch)
+        ArahPrimaryButton(
+            label: 'Try a broader search',
+            icon: Icons.search_rounded,
+            onPressed: onBroadenSearch),
+      if (hasFilters)
+        _button(
+            primary: !hasSearch,
+            label: 'Clear filters',
+            icon: Icons.filter_alt_off_outlined,
+            onTap: onClearFilters),
+      if (hasSearch && hasFilters)
+        ArahOutlinedButton(
+            label: 'Explore all tasks',
+            icon: Icons.explore_outlined,
+            onPressed: onExploreAll),
+    ];
+    return ArahStateView(
+      icon: const ArahSymbol(size: 52, color: MT.elevated),
+      title: 'Nothing matches yet',
+      message: hasSearch
+          ? 'No tasks match your search. Try fewer or different words.'
+          : 'No tasks match these filters. Clear them to see more.',
+      actions: actions.isEmpty
+          ? [ArahPrimaryButton(label: 'Explore all tasks', onPressed: onExploreAll)]
+          : actions,
+    );
+  }
+
+  static Widget _button({
+    required bool primary,
+    required String label,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) =>
+      primary
+          ? ArahPrimaryButton(label: label, icon: icon, onPressed: onTap)
+          : ArahOutlinedButton(label: label, icon: icon, onPressed: onTap);
+}
+
+/// After a failed `Form.validate()`: scrolls the first field that shows an
+/// error into view. Needed when the submit button is pinned outside the
+/// scroll area, because the user may be looking at a different part of the
+/// form than the one that failed.
+void arahScrollToFirstError(BuildContext formContext) {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!formContext.mounted) return;
+    FormFieldState<dynamic>? first;
+    void visit(Element e) {
+      if (first != null) return;
+      if (e is StatefulElement) {
+        final st = e.state;
+        if (st is FormFieldState && st.hasError) {
+          first = st;
+          return;
+        }
+      }
+      e.visitChildren(visit);
+    }
+
+    (formContext as Element).visitChildren(visit);
+    final target = first;
+    if (target == null || !target.context.mounted) return;
+    Scrollable.ensureVisible(
+      target.context,
+      alignment: 0.15,
+      duration: arahDuration(formContext, 250),
+      curve: Curves.easeOut,
+    );
+  });
 }

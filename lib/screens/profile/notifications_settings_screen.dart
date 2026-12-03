@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_settings.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 
 class NotificationsSettingsScreen extends StatefulWidget {
   const NotificationsSettingsScreen({super.key});
@@ -34,6 +36,7 @@ class _NotificationsSettingsScreenState
 
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _newMessages = prefs.getBool(_kNewMessages) ?? true;
       _taskUpdates = prefs.getBool(_kTaskUpdates) ?? true;
@@ -51,190 +54,128 @@ class _NotificationsSettingsScreenState
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        foregroundColor: Theme.of(context).textTheme.bodyLarge?.color,
-        automaticallyImplyLeading: false,
-  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-  surfaceTintColor: Colors.transparent,
-  scrolledUnderElevation: 0,
-  elevation: 0,
-        title: Text(
-          'Notifications',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 20,
-            color: Theme.of(context).textTheme.bodyLarge?.color,
+    return ArahScaffold(
+      body: Column(
+        children: [
+          const ArahSettingsHeader(title: 'Notifications'),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(
+                    MT.pageHPadding,
+                    MT.s8,
+                    MT.pageHPadding,
+                    MT.s32,
+                  ),
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(left: 4, top: MT.s4),
+                      child: Text(
+                        'Choose which alerts you receive.',
+                        style: MT.body,
+                      ),
+                    ),
+                    ArahSettingsSection(
+                      title: 'Activity',
+                      children: [
+                        _toggle(
+                          'New Messages',
+                          'Get notified when someone messages you',
+                          Icons.chat_bubble_outline,
+                          _newMessages,
+                          (val) {
+                            setState(() => _newMessages = val);
+                            _savePref(_kNewMessages, val);
+                          },
+                        ),
+                        _toggle(
+                          'Task Updates',
+                          'Status changes on your posted tasks',
+                          Icons.assignment_outlined,
+                          _taskUpdates,
+                          (val) {
+                            setState(() => _taskUpdates = val);
+                            _savePref(_kTaskUpdates, val);
+                          },
+                        ),
+                        _toggle(
+                          'Bid Notifications',
+                          'When someone bids on your task',
+                          Icons.gavel_outlined,
+                          _bidNotifications,
+                          (val) {
+                            setState(() => _bidNotifications = val);
+                            _savePref(_kBidNotif, val);
+                          },
+                        ),
+                        _toggle(
+                          'Order Status',
+                          'Updates on your active orders',
+                          Icons.local_shipping_outlined,
+                          _orderStatus,
+                          (val) {
+                            setState(() => _orderStatus = val);
+                            _savePref(_kOrderStatus, val);
+                          },
+                        ),
+                      ],
+                    ),
+                    ArahSettingsSection(
+                      title: 'Sound & Display',
+                      children: [
+                        _toggle(
+                          'Sound',
+                          'Play sound for notifications',
+                          Icons.volume_up_outlined,
+                          _soundEnabled,
+                          (val) {
+                            setState(() => _soundEnabled = val);
+                            _savePref(_kSound, val);
+                          },
+                        ),
+                      ],
+                    ),
+                    ArahSettingsSection(
+                      title: 'Marketing',
+                      children: [
+                        _toggle(
+                          'Tips & Promotions',
+                          'Deals, announcements and platform updates',
+                          Icons.local_offer_outlined,
+                          _marketing,
+                          (val) {
+                            setState(() => _marketing = val);
+                            _savePref(_kMarketing, val);
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        ),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, size: 20),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _sectionLabel('Activity'),
-            _buildCard([
-              _buildToggle(
-                'New Messages',
-                'Get notified when someone messages you',
-                Icons.chat_bubble_outline,
-                _newMessages,
-                (val) {
-                  setState(() => _newMessages = val);
-                  _savePref(_kNewMessages, val);
-                },
-              ),
-              Divider(height: 1, color: Theme.of(context).dividerColor),
-              _buildToggle(
-                'Task Updates',
-                'Status changes on your posted tasks',
-                Icons.assignment_outlined,
-                _taskUpdates,
-                (val) {
-                  setState(() => _taskUpdates = val);
-                  _savePref(_kTaskUpdates, val);
-                },
-              ),
-              Divider(height: 1, color: Theme.of(context).dividerColor),
-              _buildToggle(
-                'Bid Notifications',
-                'When someone bids on your task',
-                Icons.gavel_outlined,
-                _bidNotifications,
-                (val) {
-                  setState(() => _bidNotifications = val);
-                  _savePref(_kBidNotif, val);
-                },
-              ),
-              Divider(height: 1, color: Theme.of(context).dividerColor),
-              _buildToggle(
-                'Order Status',
-                'Updates on your active orders',
-                Icons.local_shipping_outlined,
-                _orderStatus,
-                (val) {
-                  setState(() => _orderStatus = val);
-                  _savePref(_kOrderStatus, val);
-                },
-              ),
-            ]),
-            const SizedBox(height: 20),
-            _sectionLabel('Sound & Display'),
-            _buildCard([
-              _buildToggle(
-                'Sound',
-                'Play sound for notifications',
-                Icons.volume_up_outlined,
-                _soundEnabled,
-                (val) {
-                  setState(() => _soundEnabled = val);
-                  _savePref(_kSound, val);
-                },
-              ),
-            ]),
-            const SizedBox(height: 20),
-            _sectionLabel('Marketing'),
-            _buildCard([
-              _buildToggle(
-                'Tips & Promotions',
-                'Deals, announcements and platform updates',
-                Icons.local_offer_outlined,
-                _marketing,
-                (val) {
-                  setState(() => _marketing = val);
-                  _savePref(_kMarketing, val);
-                },
-              ),
-            ]),
-            const SizedBox(height: 32),
-          ],
-        ),
+        ],
       ),
     );
   }
 
-  Widget _sectionLabel(String label) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10, left: 4),
-      child: Text(
-        label.toUpperCase(),
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1.1,
-          color: Theme.of(context).textTheme.bodyMedium?.color,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCard(List<Widget> children) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
-      child: Column(children: children),
-    );
-  }
-
-  Widget _buildToggle(
+  /// A row whose whole surface toggles its switch.
+  Widget _toggle(
     String title,
     String subtitle,
     IconData icon,
     bool value,
     ValueChanged<bool> onChanged,
   ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: AppTheme.arahPurple.withOpacity(0.08),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, size: 20, color: AppTheme.arahPurple),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14.5,
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                  ),
-                ),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).textTheme.bodyMedium?.color,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-            activeColor: AppTheme.arahPurple,
-          ),
-        ],
-      ),
+    return ArahSettingsRow(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      trailing: ArahSwitch(value: value, onChanged: onChanged),
+      onTap: () => onChanged(!value),
     );
   }
 }

@@ -1,5 +1,5 @@
 // ============================================================================
-// ARAH — Edit Profile Screen (Sprint 2 redesign)
+// ARAH — Edit Profile Screen (Midnight Teal redesign)
 // ----------------------------------------------------------------------------
 // Per the agreement with Disha Sharma, this screen edits EXACTLY these
 // fields and no others:
@@ -11,27 +11,24 @@
 //                          agreed Edit Profile scope.
 //   • Trust Score / Response Rate / Tasks Completed / Reviews / Verification
 //     — system-generated, never a form field anywhere in the app.
+//
+// Data flow (unchanged by the redesign):
+//   • Fields are seeded from [UserProvider] and written back ONLY through
+//     `UserProvider.updateProfile(...)`.
+//   • The photo is picked + uploaded by `UserProvider.pickAndUploadImage`,
+//     which saves it immediately and independently of "Save changes".
 // ============================================================================
 import 'dart:io';
+
+import 'package:arah_app/provider/user_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:arah_app/provider/user_provider.dart';
-import '../../app/theme/app_theme.dart';
+import 'package:provider/provider.dart';
 
-class _Palette {
-  static const Color primary = AppTheme.arahPurple;
-  static Color background(BuildContext context) =>
-      Theme.of(context).scaffoldBackgroundColor;
-  static Color card(BuildContext context) => Theme.of(context).cardColor;
-  static Color textPrimary(BuildContext context) =>
-      Theme.of(context).textTheme.bodyLarge?.color ?? AppTheme.navyBlue;
-  static Color textSecondary(BuildContext context) =>
-      Theme.of(context).textTheme.bodyMedium?.color ?? Colors.black54;
-  static const Color error = AppTheme.alertRed;
-  static const Color success = AppTheme.successGreen;
-}
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_motion.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key});
@@ -41,53 +38,65 @@ class EditProfileScreen extends StatefulWidget {
 }
 
 class _EditProfileScreenState extends State<EditProfileScreen> {
+  static const int _bioMaxLength = 250;
+  static const int _customSkillMaxLength = 30;
+
+  /// Predefined skills shown before "Show all" is tapped.
+  static const int _collapsedSkillCount = 10;
+
+  /// Keeps error toasts above the pinned Save bar instead of on top of it.
+  static const double _toastBottomMargin = MT.buttonHeight + 36;
+
+  static const List<String> _predefinedSkills = [
+    'Flutter',
+    'Dart',
+    'Firebase',
+    'Android Development',
+    'iOS Development',
+    'Mobile Development',
+    'Web Development',
+    'React',
+    'JavaScript',
+    'UI/UX Design',
+    'Figma',
+    'Graphic Design',
+    'Content Writing',
+    'Digital Marketing',
+    'Data Analysis',
+    'Machine Learning',
+    'Artificial Intelligence',
+    'Python',
+    'Java',
+    'C++',
+    'SQL',
+    'Git/GitHub',
+    'Backend Development',
+    'Node.js',
+    'Project Management',
+    'Video Editing',
+    'Photography',
+  ];
+
   final _formKey = GlobalKey<FormState>();
 
-  late TextEditingController _usernameController;
-  late TextEditingController _bioController;
-  late TextEditingController _collegeController;
-  late TextEditingController _githubController;
-  late TextEditingController _linkedinController;
-  late TextEditingController _portfolioController;
-  late TextEditingController _skillInputController;
-
-  static const int _bioMaxLength = 250;
+  late final TextEditingController _usernameController;
+  late final TextEditingController _bioController;
+  late final TextEditingController _collegeController;
+  late final TextEditingController _githubController;
+  late final TextEditingController _linkedinController;
+  late final TextEditingController _portfolioController;
+  late final TextEditingController _skillInputController;
 
   List<String> _skills = [];
   bool _showOtherSkillInput = false;
+  bool _showAllSkills = false;
 
   bool _isSaving = false;
   bool _isUploadingImage = false;
 
-  static const List<String> _predefinedSkills = [
-   'Flutter',
-  'Dart',
-  'Firebase',
-  'Android Development',
-  'iOS Development',
-  'Mobile Development',
-  'Web Development',
-  'React',
-  'JavaScript',
-  'UI/UX Design',
-  'Figma',
-  'Graphic Design',
-  'Content Writing',
-  'Digital Marketing',
-  'Data Analysis',
-  'Machine Learning',
-  'Artificial Intelligence',
-  'Python',
-  'Java',
-  'C++',
-  'SQL',
-  'Git/GitHub',
-  'Backend Development',
-  'Node.js',
-  'Project Management',
-  'Video Editing',
-  'Photography',
-  ];
+  /// Snapshot of the form as loaded, used to detect unsaved changes.
+  late final String _initialSignature;
+  late String _lastSignature;
 
   @override
   void initState() {
@@ -107,6 +116,20 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _skillInputController = TextEditingController();
 
     _skills = List<String>.from(provider.skills);
+
+    _initialSignature = _signature();
+    _lastSignature = _initialSignature;
+
+    for (final c in [
+      _usernameController,
+      _bioController,
+      _collegeController,
+      _githubController,
+      _linkedinController,
+      _portfolioController,
+    ]) {
+      c.addListener(_onFieldChanged);
+    }
   }
 
   @override
@@ -119,6 +142,29 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _portfolioController.dispose();
     _skillInputController.dispose();
     super.dispose();
+  }
+
+  // ─── Derived state ────────────────────────────────────────────────────────
+
+  String _signature() => [
+        _usernameController.text.trim(),
+        _collegeController.text.trim(),
+        _bioController.text.trim(),
+        _githubController.text.trim(),
+        _linkedinController.text.trim(),
+        _portfolioController.text.trim(),
+        ([..._skills]..sort()).join('\u0001'),
+      ].join('\u0000');
+
+  bool get _isDirty => _signature() != _initialSignature;
+
+  /// Rebuilds only when something the UI depends on (unsaved-changes state,
+  /// profile completion) can have changed — not on every cursor move.
+  void _onFieldChanged() {
+    final signature = _signature();
+    if (signature == _lastSignature) return;
+    _lastSignature = signature;
+    if (mounted) setState(() {});
   }
 
   double _profileCompletion(UserProvider provider) {
@@ -137,14 +183,47 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     return completed / checks.length;
   }
 
+  // ─── Photo ────────────────────────────────────────────────────────────────
+
   Future<void> _handleEditPhoto() async {
+    if (_isUploadingImage || _isSaving) return;
+
+    final provider = context.read<UserProvider>();
+    final fileBefore = provider.profileImageFile?.path;
+    final urlBefore = provider.photoUrl;
+
     setState(() => _isUploadingImage = true);
     try {
-      await context.read<UserProvider>().pickAndUploadImage(ImageSource.gallery);
+      await provider.pickAndUploadImage(ImageSource.gallery);
+
+      // The provider logs upload errors instead of throwing them, so a
+      // failure is detected from the outcome: a new picture was chosen
+      // (local file changed) but no new URL was stored.
+      final fileAfter = provider.profileImageFile?.path;
+      final pickedNew = fileAfter != null && fileAfter != fileBefore;
+      final uploaded = provider.photoUrl != urlBefore;
+      if (!mounted || !pickedNew) return;
+      if (uploaded) {
+        _showFeedback('Profile photo updated.');
+      } else {
+        _showFeedback(
+          'Could not upload your photo. Check your connection and try again.',
+          isError: true,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        _showFeedback(
+          'Could not upload your photo. Check your connection and try again.',
+          isError: true,
+        );
+      }
     } finally {
       if (mounted) setState(() => _isUploadingImage = false);
     }
   }
+
+  // ─── Skills ───────────────────────────────────────────────────────────────
 
   void _toggleSkill(String skill) {
     setState(() {
@@ -154,6 +233,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         _skills.add(skill);
       }
     });
+    _onFieldChanged();
   }
 
   void _toggleOtherSkillInput() {
@@ -173,24 +253,48 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       _skillInputController.clear();
       _showOtherSkillInput = false;
     });
+    _onFieldChanged();
   }
 
+  // ─── Validation ───────────────────────────────────────────────────────────
+
+  /// Optional field. When filled it must be a full http(s) link with a real
+  /// host (a bare domain such as https://example.com is valid).
   String? _validateUrl(String? value) {
-    if (value == null || value.trim().isEmpty) return null; // optional fields
-    final uri = Uri.tryParse(value.trim());
-    final isValid =
-        uri != null && uri.hasAbsolutePath && uri.scheme.startsWith('http');
-    return isValid ? null : 'Enter a valid URL (starting with https://)';
+    final text = value?.trim() ?? '';
+    if (text.isEmpty) return null;
+    final uri = Uri.tryParse(text);
+    final isValid = uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.contains('.');
+    return isValid ? null : 'Enter a full link starting with https://';
   }
 
   String? _validateUsername(String? value) {
     if (value == null || value.trim().isEmpty) return 'Enter a username';
-    if (value.trim().length < 3) return 'Username must be at least 3 characters';
+    if (value.trim().length < 3) {
+      return 'Username must be at least 3 characters';
+    }
     return null;
   }
 
+  String? _validateCollege(String? value) {
+    if (value == null || value.trim().isEmpty) {
+      return 'Enter your college name';
+    }
+    return null;
+  }
+
+  // ─── Save / leave ─────────────────────────────────────────────────────────
+
   Future<void> _handleSave() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_isSaving) return; // guards against double taps / repeated requests
+
+    final form = _formKey.currentState;
+    if (form == null || !form.validate()) {
+      arahScrollToFirstError(_formKey.currentContext!);
+      return;
+    }
 
     FocusScope.of(context).unfocus();
     setState(() => _isSaving = true);
@@ -208,296 +312,268 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           );
 
       if (!mounted) return;
-      _showSnackBar('Profile updated successfully.');
-      Navigator.of(context).maybePop();
-    } catch (e) {
-      _showSnackBar('Something went wrong while saving. Please try again.',
-          isError: true);
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
+      // _isSaving stays true on success so the button cannot be tapped again
+      // while the screen is animating away.
+      _showFeedback('Profile updated successfully.');
+      Navigator.of(context).pop();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      _showFeedback(
+        'Something went wrong while saving. Please try again.',
+        isError: true,
+      );
     }
   }
 
-  void _showSnackBar(String message, {bool isError = false}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? _Palette.error : _Palette.success,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  Future<void> _confirmDiscard() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text(
+          'You have unsaved changes. If you leave now, they will be lost.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Keep editing'),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: MT.error),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Discard'),
+          ),
+        ],
       ),
     );
+    if (discard == true && mounted) Navigator.of(context).pop();
   }
+
+  void _showFeedback(String message, {bool isError = false}) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                isError
+                    ? Icons.error_outline_rounded
+                    : Icons.check_circle_outline_rounded,
+                size: 20,
+                color: isError ? MT.error : MT.champagne,
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Text(message)),
+            ],
+          ),
+          behavior: SnackBarBehavior.floating,
+          margin: isError
+              ? const EdgeInsets.fromLTRB(
+                  MT.pageHPadding,
+                  0,
+                  MT.pageHPadding,
+                  _toastBottomMargin,
+                )
+              : null,
+          duration: Duration(seconds: isError ? 5 : 3),
+        ),
+      );
+  }
+
+  // ─── UI ───────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<UserProvider>();
 
-    return Scaffold(
-      backgroundColor: _Palette.background(context),
-      appBar: AppBar(
-        title: const Text('Edit Profile'),
-        automaticallyImplyLeading: false,
-  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-  surfaceTintColor: Colors.transparent,
-  scrolledUnderElevation: 0,
-  elevation: 0,
-        centerTitle: true,
-      ),
-      body: SafeArea(
-        child: Form(
-          key: _formKey,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: [
-              ProfileHeaderSection(
-                photoFile: provider.profileImageFile,
-                photoUrl: provider.photoUrl,
-                name: provider.name,
-                isVerified: provider.isVerified,
-                isUploading: _isUploadingImage,
-                onEditPhoto: _handleEditPhoto,
-              ),
-              const SizedBox(height: 20),
-              ProfileCompletionCard(completion: _profileCompletion(provider)),
-              const SizedBox(height: 20),
-              SectionCard(
-                title: 'Username',
-                child: TextFormField(
-                  controller: _usernameController,
-                  validator: _validateUsername,
-                  style: TextStyle(fontSize: 14, color: _Palette.textPrimary(context)),
-                  decoration: _fieldDecoration('e.g. jordan_dev'),
-                ),
-              ),
-              const SizedBox(height: 20),
-              AboutSectionCard(
-                controller: _bioController,
-                maxLength: _bioMaxLength,
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 20),
-              SectionCard(
-                title: 'College',
-                child: TextFormField(
-                  controller: _collegeController,
-                  validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Enter your college name'
-                      : null,
-                  style: TextStyle(fontSize: 14, color: _Palette.textPrimary(context)),
-                  decoration: _fieldDecoration('e.g. XYZ University'),
-                ),
-              ),
-              const SizedBox(height: 20),
-              ProfessionalLinksCard(
-                githubController: _githubController,
-                linkedinController: _linkedinController,
-                portfolioController: _portfolioController,
-                validator: _validateUrl,
-                onChanged: () => setState(() {}),
-              ),
-              const SizedBox(height: 20),
-              SkillsCard(
-                predefinedSkills: _predefinedSkills,
-                selectedSkills: _skills,
-                showOtherInput: _showOtherSkillInput,
-                inputController: _skillInputController,
-                onToggleSkill: _toggleSkill,
-                onToggleOtherInput: _toggleOtherSkillInput,
-                onAddCustomSkill: _addCustomSkill,
-              ),
-              const SizedBox(height: 28),
-              SaveProfileButton(
-                isSaving: _isSaving,
-                onPressed: _isSaving ? null : _handleSave,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  InputDecoration _fieldDecoration(String hint) => InputDecoration(
-        hintText: hint,
-        hintStyle: TextStyle(color: _Palette.textSecondary(context).withOpacity(0.7)),
-        filled: true,
-        fillColor: _Palette.background(context),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        contentPadding: const EdgeInsets.all(14),
-      );
-}
-
-// =============================================================================
-// SHARED CARD WRAPPER
-// =============================================================================
-
-class SectionCard extends StatelessWidget {
-  const SectionCard({super.key, required this.child, this.title, this.trailing});
-
-  final Widget child;
-  final String? title;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: _Palette.card(context),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.colorsOf(context).shadow,
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (title != null) ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  title!,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: _Palette.textPrimary(context),
-                  ),
-                ),
-                if (trailing != null) trailing!,
-              ],
-            ),
-            const SizedBox(height: 14),
-          ],
-          child,
-        ],
-      ),
-    );
-  }
-}
-
-// =============================================================================
-// PROFILE HEADER (photo only — name/verified are read-only display)
-// =============================================================================
-
-class ProfileHeaderSection extends StatelessWidget {
-  const ProfileHeaderSection({
-    super.key,
-    required this.photoFile,
-    required this.photoUrl,
-    required this.name,
-    required this.isVerified,
-    required this.isUploading,
-    required this.onEditPhoto,
-  });
-
-  final File? photoFile;
-  final String? photoUrl;
-  final String name;
-  final bool isVerified;
-  final bool isUploading;
-  final VoidCallback onEditPhoto;
-
-  ImageProvider? _resolveImage() {
-    if (photoFile != null) return FileImage(photoFile!);
-    if (photoUrl != null && photoUrl!.isNotEmpty) return NetworkImage(photoUrl!);
-    return null;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final image = _resolveImage();
-    return Column(
-      children: [
-        Stack(
-          clipBehavior: Clip.none,
+    return PopScope(
+      canPop: !_isDirty && !_isSaving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || _isSaving) return;
+        _confirmDiscard();
+      },
+      child: ArahScaffold(
+        body: Column(
           children: [
-            Container(
-              width: 112,
-              height: 112,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: _Palette.primary, width: 3),
-                boxShadow: [
-                  BoxShadow(
-                    color: _Palette.primary.withOpacity(0.15),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: ClipOval(
-                child: image != null
-                    ? Image(image: image, fit: BoxFit.cover)
-                    : Container(
-                        color: _Palette.primary.withOpacity(0.1),
-                        child: Icon(Icons.person_rounded,
-                            size: 56, color: _Palette.primary.withOpacity(0.6)),
-                      ),
-              ),
+            _EditProfileHeader(
+              onBack: _isSaving ? null : () => Navigator.maybePop(context),
             ),
-            if (isUploading)
-              const Positioned.fill(
-                child: CircleAvatar(
-                  backgroundColor: Colors.black45,
-                  child: SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.4,
-                      valueColor: AlwaysStoppedAnimation(Colors.white),
+            Expanded(
+              child: SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(
+                  MT.pageHPadding,
+                  MT.s8,
+                  MT.pageHPadding,
+                  MT.s32,
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: Form(
+                      key: _formKey,
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _AvatarEditor(
+                            photoFile: provider.profileImageFile,
+                            photoUrl: provider.photoUrl,
+                            name: provider.name,
+                            isVerified: provider.isVerified,
+                            isUploading: _isUploadingImage,
+                            completion: _profileCompletion(provider),
+                            onTap: (_isUploadingImage || _isSaving)
+                                ? null
+                                : _handleEditPhoto,
+                          ),
+                          const SizedBox(height: 36),
+                          _buildPersonalSection(),
+                          const SizedBox(height: 36),
+                          _buildProfessionalSection(),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            Positioned(
-              bottom: 0,
-              right: 0,
-              child: GestureDetector(
-                onTap: onEditPhoto,
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: _Palette.primary,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: _Palette.background(context), width: 2),
+            ),
+            // Pinned above the keyboard: always reachable, never covers a field.
+            ArahStickyActionBar(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: ArahPrimaryButton(
+                    label: 'Save changes',
+                    loading: _isSaving,
+                    onPressed: _isSaving ? null : _handleSave,
                   ),
-                  child: const Icon(Icons.camera_alt_rounded,
-                      size: 16, color: Colors.white),
                 ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 14),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                name,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: _Palette.textPrimary(context),
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            if (isVerified) ...[
-              const SizedBox(width: 6),
-              const Icon(Icons.verified_rounded, size: 18, color: Colors.blueAccent),
-            ],
-          ],
+      ),
+    );
+  }
+
+  Widget _buildPersonalSection() {
+    final enabled = !_isSaving;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _SectionHeader(
+          title: 'Personal information',
+          subtitle: 'How others see you on ARAH.',
+        ),
+        ArahTextField(
+          controller: _usernameController,
+          label: 'Username',
+          hint: 'e.g. jordan_dev',
+          icon: Icons.alternate_email_rounded,
+          enabled: enabled,
+          keyboardType: TextInputType.text,
+          textInputAction: TextInputAction.next,
+          autocorrect: false,
+          validator: _validateUsername,
+        ),
+        const SizedBox(height: 20),
+        ArahTextField(
+          controller: _collegeController,
+          label: 'College',
+          hint: 'e.g. XYZ University',
+          icon: Icons.school_outlined,
+          enabled: enabled,
+          keyboardType: TextInputType.text,
+          textCapitalization: TextCapitalization.words,
+          textInputAction: TextInputAction.next,
+          validator: _validateCollege,
+        ),
+        const SizedBox(height: 20),
+        ArahTextField(
+          controller: _bioController,
+          label: 'Bio',
+          hint: 'Tell clients about your experience and expertise…',
+          enabled: enabled,
+          keyboardType: TextInputType.multiline,
+          textCapitalization: TextCapitalization.sentences,
+          textInputAction: TextInputAction.newline,
+          minLines: 4,
+          maxLines: 6,
+          maxLength: _bioMaxLength,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildProfessionalSection() {
+    final enabled = !_isSaving;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SectionHeader(
+          title: 'Professional information',
+          subtitle: _skills.isEmpty
+              ? 'Pick what you do best and add links to your work.'
+              : '${_skills.length} '
+                  '${_skills.length == 1 ? 'skill' : 'skills'} selected',
+        ),
+        IgnorePointer(
+          ignoring: !enabled,
+          child: _SkillsPicker(
+            predefined: _predefinedSkills,
+            selected: _skills,
+            collapsedCount: _collapsedSkillCount,
+            showAll: _showAllSkills,
+            showCustomInput: _showOtherSkillInput,
+            customController: _skillInputController,
+            customMaxLength: _customSkillMaxLength,
+            onToggleSkill: _toggleSkill,
+            onToggleShowAll: () =>
+                setState(() => _showAllSkills = !_showAllSkills),
+            onToggleCustomInput: _toggleOtherSkillInput,
+            onAddCustom: _addCustomSkill,
+          ),
+        ),
+        const SizedBox(height: 28),
+        ArahTextField(
+          controller: _githubController,
+          label: 'GitHub',
+          hint: 'https://github.com/username',
+          icon: Icons.code_rounded,
+          enabled: enabled,
+          keyboardType: TextInputType.url,
+          textInputAction: TextInputAction.next,
+          autocorrect: false,
+          validator: _validateUrl,
+        ),
+        const SizedBox(height: 20),
+        ArahTextField(
+          controller: _linkedinController,
+          label: 'LinkedIn',
+          hint: 'https://linkedin.com/in/yourname',
+          icon: Icons.business_center_outlined,
+          enabled: enabled,
+          keyboardType: TextInputType.url,
+          textInputAction: TextInputAction.next,
+          autocorrect: false,
+          validator: _validateUrl,
+        ),
+        const SizedBox(height: 20),
+        ArahTextField(
+          controller: _portfolioController,
+          label: 'Portfolio',
+          hint: 'https://yourportfolio.com',
+          icon: Icons.language_rounded,
+          enabled: enabled,
+          keyboardType: TextInputType.url,
+          textInputAction: TextInputAction.done,
+          autocorrect: false,
+          validator: _validateUrl,
         ),
       ],
     );
@@ -505,128 +581,38 @@ class ProfileHeaderSection extends StatelessWidget {
 }
 
 // =============================================================================
-// PROFILE COMPLETION
+// HEADER
 // =============================================================================
 
-class ProfileCompletionCard extends StatelessWidget {
-  const ProfileCompletionCard({super.key, required this.completion});
+class _EditProfileHeader extends StatelessWidget {
+  const _EditProfileHeader({required this.onBack});
 
-  final double completion;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
-    final percent = (completion * 100).round();
-    return SectionCard(
-      title: 'Profile Completion',
-      trailing: Text('$percent%',
-          style: const TextStyle(fontWeight: FontWeight.w700, color: _Palette.primary)),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: LinearProgressIndicator(
-          value: completion,
-          minHeight: 8,
-          backgroundColor: _Palette.primary.withOpacity(0.1),
-          valueColor: const AlwaysStoppedAnimation(_Palette.primary),
-        ),
-      ),
-    );
-  }
-}
-
-// =============================================================================
-// ABOUT / BIO
-// =============================================================================
-
-class AboutSectionCard extends StatelessWidget {
-  const AboutSectionCard({
-    super.key,
-    required this.controller,
-    required this.maxLength,
-    required this.onChanged,
-  });
-
-  final TextEditingController controller;
-  final int maxLength;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return SectionCard(
-      title: 'About',
-      child: TextField(
-        controller: controller,
-        maxLength: maxLength,
-        maxLines: 4,
-        onChanged: onChanged,
-        style: TextStyle(fontSize: 14, color: _Palette.textPrimary(context)),
-        decoration: InputDecoration(
-          hintText: 'Tell clients about your experience and expertise…',
-          hintStyle: TextStyle(color: _Palette.textSecondary(context).withOpacity(0.7)),
-          filled: true,
-          fillColor: _Palette.background(context),
-          counterStyle: TextStyle(color: _Palette.textSecondary(context), fontSize: 12),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide.none,
-          ),
-          contentPadding: const EdgeInsets.all(14),
-        ),
-      ),
-    );
-  }
-}
-
-// =============================================================================
-// PROFESSIONAL LINKS
-// =============================================================================
-
-class ProfessionalLinksCard extends StatelessWidget {
-  const ProfessionalLinksCard({
-    super.key,
-    required this.githubController,
-    required this.linkedinController,
-    required this.portfolioController,
-    required this.validator,
-    required this.onChanged,
-  });
-
-  final TextEditingController githubController;
-  final TextEditingController linkedinController;
-  final TextEditingController portfolioController;
-  final String? Function(String?) validator;
-  final VoidCallback onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return SectionCard(
-      title: 'Portfolio & Links',
-      child: Column(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(MT.s8, MT.s8, MT.pageHPadding, MT.s8),
+      child: Row(
         children: [
-          _LinkField(
-            label: 'Portfolio',
-            icon: Icons.language_rounded,
-            controller: portfolioController,
-            hint: 'https://yourportfolio.com',
-            validator: validator,
-            onChanged: onChanged,
+          IconButton(
+            tooltip: 'Back',
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+            color: MT.text,
+            onPressed: onBack,
           ),
-          const SizedBox(height: 14),
-          _LinkField(
-            label: 'GitHub',
-            icon: Icons.code_rounded,
-            controller: githubController,
-            hint: 'https://github.com/yourhandle',
-            validator: validator,
-            onChanged: onChanged,
-          ),
-          const SizedBox(height: 14),
-          _LinkField(
-            label: 'LinkedIn',
-            icon: Icons.business_center_outlined,
-            controller: linkedinController,
-            hint: 'https://linkedin.com/in/yourname',
-            validator: validator,
-            onChanged: onChanged,
+          const SizedBox(width: MT.s4),
+          Semantics(
+            header: true,
+            child: const Text(
+              'Edit profile',
+              style: TextStyle(
+                fontFamily: MT.font,
+                fontSize: 22,
+                fontWeight: FontWeight.w600,
+                color: MT.text,
+              ),
+            ),
           ),
         ],
       ),
@@ -634,49 +620,251 @@ class ProfessionalLinksCard extends StatelessWidget {
   }
 }
 
-class _LinkField extends StatelessWidget {
-  const _LinkField({
-    required this.label,
-    required this.icon,
-    required this.controller,
-    required this.hint,
-    required this.validator,
-    required this.onChanged,
-  });
+// =============================================================================
+// SECTION HEADER — quiet champagne overline instead of a card
+// =============================================================================
 
-  final String label;
-  final IconData icon;
-  final TextEditingController controller;
-  final String hint;
-  final String? Function(String?) validator;
-  final VoidCallback onChanged;
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.title, this.subtitle});
+
+  final String title;
+  final String? subtitle;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label,
-            style: TextStyle(
-                fontSize: 12.5, fontWeight: FontWeight.w600, color: _Palette.textSecondary(context))),
-        const SizedBox(height: 6),
-        TextFormField(
-          controller: controller,
-          keyboardType: TextInputType.url,
-          validator: validator,
-          onChanged: (_) => onChanged(),
-          style: TextStyle(fontSize: 14, color: _Palette.textPrimary(context)),
-          decoration: InputDecoration(
-            hintText: hint,
-            hintStyle: TextStyle(color: _Palette.textSecondary(context).withOpacity(0.6), fontSize: 13),
-            prefixIcon: Icon(icon, size: 18, color: _Palette.textSecondary(context)),
-            filled: true,
-            fillColor: _Palette.background(context),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: MT.s16 + MT.s4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              title.toUpperCase(),
+              style: MT.label.copyWith(
+                color: MT.champagne,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.3,
+              ),
             ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: MT.s4),
+            AnimatedSwitcher(
+              duration: arahDuration(context, 180),
+              child: Text(
+                subtitle!,
+                key: ValueKey(subtitle),
+                style: MT.caption,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// PROFILE PHOTO
+// =============================================================================
+
+class _AvatarEditor extends StatelessWidget {
+  const _AvatarEditor({
+    required this.photoFile,
+    required this.photoUrl,
+    required this.name,
+    required this.isVerified,
+    required this.isUploading,
+    required this.completion,
+    required this.onTap,
+  });
+
+  static const double _size = 124;
+
+  final File? photoFile;
+  final String? photoUrl;
+  final String name;
+  final bool isVerified;
+  final bool isUploading;
+  final double completion;
+  final VoidCallback? onTap;
+
+  Widget _placeholder() => const ColoredBox(
+        color: MT.card,
+        child: Center(
+          child: Icon(
+            Icons.person_outline_rounded,
+            size: 52,
+            color: MT.textSecondary,
+          ),
+        ),
+      );
+
+  Widget _image() {
+    final file = photoFile;
+    if (file != null) {
+      return Image.file(
+        file,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stackTrace) => _placeholder(),
+      );
+    }
+    final url = photoUrl;
+    if (url != null && url.isNotEmpty) {
+      return Image.network(
+        url,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stackTrace) => _placeholder(),
+      );
+    }
+    return _placeholder();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final percent = (completion * 100).round();
+
+    return Column(
+      children: [
+        Semantics(
+          button: true,
+          label: 'Change profile photo',
+          excludeSemantics: true,
+          onTap: onTap,
+          child: SizedBox(
+            width: _size,
+            height: _size,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: MT.champagne.withValues(alpha: 0.75),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: ClipOval(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _image(),
+                          AnimatedSwitcher(
+                            duration: arahDuration(context, 200),
+                            child: isUploading
+                                ? ColoredBox(
+                                    key: const ValueKey('uploading'),
+                                    color: MT.bg.withValues(alpha: 0.65),
+                                    child: const Center(
+                                      child: SizedBox(
+                                        width: 28,
+                                        height: 28,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.4,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : const SizedBox.expand(
+                                    key: ValueKey('idle'),
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned.fill(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: onTap,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 2,
+                  bottom: 4,
+                  child: IgnorePointer(
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: MT.champagne,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: MT.bg, width: 3),
+                      ),
+                      child: const Icon(
+                        Icons.camera_alt_rounded,
+                        size: 16,
+                        color: MT.bg,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: MT.s16),
+        if (name.isNotEmpty)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  name,
+                  style: MT.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (isVerified) ...[
+                const SizedBox(width: 6),
+                const Icon(
+                  Icons.verified_rounded,
+                  size: 18,
+                  color: MT.champagne,
+                ),
+              ],
+            ],
+          ),
+        TextButton(
+          onPressed: onTap,
+          child: Text(isUploading ? 'Uploading…' : 'Change photo'),
+        ),
+        const Text(
+          'Your photo is saved as soon as you choose it.',
+          style: MT.caption,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: MT.s16),
+        Text('Profile $percent% complete', style: MT.caption),
+        const SizedBox(height: MT.s8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(2),
+          child: SizedBox(
+            width: 140,
+            height: 4,
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: completion),
+              duration: arahDuration(context, 300),
+              curve: Curves.easeOut,
+              builder: (context, value, _) => LinearProgressIndicator(
+                value: value,
+                minHeight: 4,
+                backgroundColor: MT.border,
+                color: MT.champagne,
+              ),
+            ),
           ),
         ),
       ],
@@ -688,179 +876,131 @@ class _LinkField extends StatelessWidget {
 // SKILLS
 // =============================================================================
 
-class SkillsCard extends StatelessWidget {
-  const SkillsCard({
-    super.key,
-    required this.predefinedSkills,
-    required this.selectedSkills,
-    required this.showOtherInput,
-    required this.inputController,
+class _SkillsPicker extends StatelessWidget {
+  const _SkillsPicker({
+    required this.predefined,
+    required this.selected,
+    required this.collapsedCount,
+    required this.showAll,
+    required this.showCustomInput,
+    required this.customController,
+    required this.customMaxLength,
     required this.onToggleSkill,
-    required this.onToggleOtherInput,
-    required this.onAddCustomSkill,
+    required this.onToggleShowAll,
+    required this.onToggleCustomInput,
+    required this.onAddCustom,
   });
 
-  final List<String> predefinedSkills;
-  final List<String> selectedSkills;
-  final bool showOtherInput;
-  final TextEditingController inputController;
+  final List<String> predefined;
+  final List<String> selected;
+  final int collapsedCount;
+  final bool showAll;
+  final bool showCustomInput;
+  final TextEditingController customController;
+  final int customMaxLength;
   final ValueChanged<String> onToggleSkill;
-  final VoidCallback onToggleOtherInput;
-  final ValueChanged<String> onAddCustomSkill;
+  final VoidCallback onToggleShowAll;
+  final VoidCallback onToggleCustomInput;
+  final ValueChanged<String> onAddCustom;
 
   @override
   Widget build(BuildContext context) {
-    final displaySkills = <String>[
-      ...predefinedSkills,
-      ...selectedSkills.where((s) => !predefinedSkills.contains(s)),
+    // Collapsed view keeps every selected skill visible, so nothing the user
+    // chose is ever hidden behind "Show all".
+    final visiblePredefined = <String>[
+      for (var i = 0; i < predefined.length; i++)
+        if (showAll || i < collapsedCount || selected.contains(predefined[i]))
+          predefined[i],
     ];
+    final custom = selected.where((s) => !predefined.contains(s)).toList();
+    final canCollapse = predefined.length > collapsedCount;
 
-    return SectionCard(
-      title: 'Skills',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Choose all that apply',
-              style: TextStyle(fontSize: 13, color: _Palette.textSecondary(context))),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(left: 2, bottom: MT.s8),
+          child: Text('Skills', style: MT.label),
+        ),
+        AnimatedSize(
+          duration: arahDuration(context, 220),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: Wrap(
+            // ArahChoicePill already carries an 8px right margin.
+            runSpacing: MT.s8,
             children: [
-              ...displaySkills.map(
-                (skill) => _SkillToggleChip(
+              for (final skill in [...visiblePredefined, ...custom])
+                ArahChoicePill(
                   label: skill,
-                  isSelected: selectedSkills.contains(skill),
+                  selected: selected.contains(skill),
                   onTap: () => onToggleSkill(skill),
+                  leading: selected.contains(skill)
+                      ? const Icon(
+                          Icons.check_rounded,
+                          size: 15,
+                          color: MT.champagne,
+                        )
+                      : null,
                 ),
-              ),
-              _SkillToggleChip(
-                label: 'Other',
-                isSelected: showOtherInput,
-                icon: Icons.add_rounded,
-                onTap: onToggleOtherInput,
+              ArahChoicePill(
+                label: 'Add your own',
+                selected: showCustomInput,
+                onTap: onToggleCustomInput,
+                leading: const Icon(
+                  Icons.add_rounded,
+                  size: 16,
+                  color: MT.textSecondary,
+                ),
               ),
             ],
           ),
-          if (showOtherInput) ...[
-            const SizedBox(height: 14),
-            TextField(
-              controller: inputController,
-              autofocus: true,
-              textInputAction: TextInputAction.done,
-              onSubmitted: onAddCustomSkill,
-              inputFormatters: [LengthLimitingTextInputFormatter(30)],
-              decoration: InputDecoration(
-                hintText: 'Type your skill, e.g. Video Editing',
-                hintStyle:
-                    TextStyle(fontSize: 13, color: _Palette.textSecondary(context).withOpacity(0.7)),
-                filled: true,
-                fillColor: _Palette.background(context),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.check_circle_rounded, color: _Palette.primary),
-                  onPressed: () => onAddCustomSkill(inputController.text),
-                ),
+        ),
+        if (canCollapse)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: onToggleShowAll,
+              icon: Icon(
+                showAll
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                size: 20,
+              ),
+              label: Text(
+                showAll ? 'Show fewer' : 'Show all ${predefined.length}',
               ),
             ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _SkillToggleChip extends StatelessWidget {
-  const _SkillToggleChip({
-    required this.label,
-    required this.isSelected,
-    required this.onTap,
-    this.icon,
-  });
-
-  final String label;
-  final bool isSelected;
-  final VoidCallback onTap;
-  final IconData? icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-        decoration: BoxDecoration(
-          color: isSelected ? _Palette.primary.withOpacity(0.08) : _Palette.card(context),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: isSelected ? _Palette.primary : Theme.of(context).dividerColor,
-            width: isSelected ? 1.5 : 1,
           ),
+        AnimatedSize(
+          duration: arahDuration(context, 200),
+          curve: Curves.easeOut,
+          alignment: Alignment.topCenter,
+          child: showCustomInput
+              ? Padding(
+                  padding: const EdgeInsets.only(top: MT.s8),
+                  child: ArahTextField(
+                    controller: customController,
+                    label: 'Your skill',
+                    hint: 'e.g. Video Editing',
+                    autofocus: true,
+                    textInputAction: TextInputAction.done,
+                    textCapitalization: TextCapitalization.words,
+                    inputFormatters: [
+                      LengthLimitingTextInputFormatter(customMaxLength),
+                    ],
+                    onSubmitted: onAddCustom,
+                    suffixIcon: IconButton(
+                      tooltip: 'Add skill',
+                      icon: const Icon(Icons.check_circle_rounded),
+                      color: MT.champagne,
+                      onPressed: () => onAddCustom(customController.text),
+                    ),
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null)
-              Icon(icon,
-                  size: 15, color: isSelected ? _Palette.primary : _Palette.textSecondary(context))
-            else if (isSelected)
-              const Icon(Icons.check_circle_rounded, size: 15, color: _Palette.primary),
-            if (icon != null || isSelected) const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: isSelected ? _Palette.primary : _Palette.textPrimary(context),
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                fontSize: 13.5,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// =============================================================================
-// SAVE BUTTON
-// =============================================================================
-
-class SaveProfileButton extends StatelessWidget {
-  const SaveProfileButton({super.key, required this.isSaving, required this.onPressed});
-
-  final bool isSaving;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: 54,
-      child: ElevatedButton(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: _Palette.primary,
-          disabledBackgroundColor: _Palette.primary.withOpacity(0.5),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          elevation: 0,
-        ),
-        child: isSaving
-            ? const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.4,
-                  valueColor: AlwaysStoppedAnimation(Colors.white),
-                ),
-              )
-            : const Text('Save Changes',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white)),
-      ),
+      ],
     );
   }
 }

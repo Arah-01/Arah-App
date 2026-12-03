@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_settings.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 import '../../provider/user_provider.dart';
 import '../../services/firestore_service.dart';
 
@@ -70,25 +72,24 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Unblock User?',
-            style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Unblock User?'),
         content: Text(
           "You'll be able to message ${user.name} again after unblocking.",
-          style: TextStyle(color: AppTheme.colorsOf(ctx).secondaryText, height: 1.5),
         ),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Cancel',
-                style: TextStyle(color: AppTheme.colorsOf(ctx).secondaryText)),
+            style: TextButton.styleFrom(foregroundColor: MT.textSecondary),
+            child: const Text('Cancel'),
           ),
-          ElevatedButton(
+          FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.arahPurple,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 44),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
             child: const Text('Unblock'),
           ),
@@ -126,140 +127,77 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        backgroundColor: theme.scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        elevation: 0,
-        foregroundColor: theme.textTheme.bodyLarge?.color,
-        title: Text(
-          'Blocked Users',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 20,
-            color: theme.textTheme.bodyLarge?.color,
+    return ArahScaffold(
+      body: Column(
+        children: [
+          const ArahSettingsHeader(title: 'Blocked Users'),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: _buildBody(),
+              ),
+            ),
           ),
-        ),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, size: 20),
-          onPressed: () => Navigator.pop(context),
-        ),
+        ],
       ),
-      body: _buildBody(theme),
     );
   }
 
-  Widget _buildBody(ThemeData theme) {
+  Widget _buildBody() {
     switch (_state) {
       case _LoadState.loading:
-        return Center(
-          child: CircularProgressIndicator(color: theme.colorScheme.primary),
-        );
+        return const Center(child: CircularProgressIndicator());
 
       case _LoadState.error:
         return Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.error_outline,
-                    size: 44, color: AppTheme.colorsOf(context).error),
-                const SizedBox(height: 12),
-                Text(
-                  "Couldn't load blocked users",
-                  style: TextStyle(
-                    color: theme.textTheme.bodyLarge?.color,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  "Check your connection and try again.",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: AppTheme.colorsOf(context).secondaryText,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: _load,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: theme.colorScheme.primary,
-                    foregroundColor: theme.colorScheme.onPrimary,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: const Text('Retry'),
-                ),
-              ],
-            ),
+          child: ArahStateView(
+            icon: const Icon(Icons.cloud_off_rounded,
+                size: 44, color: MT.sage),
+            title: "Couldn't load blocked users",
+            message: 'Check your connection and try again.',
+            actions: [
+              ArahPrimaryButton(label: 'Retry', onPressed: _load),
+            ],
           ),
         );
 
       case _LoadState.loaded:
         if (_blockedUsers.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.block,
-                      size: 48, color: AppTheme.colorsOf(context).secondaryText),
-                  const SizedBox(height: 12),
-                  Text(
-                    "You haven't blocked anyone",
-                    style: TextStyle(
-                      color: theme.textTheme.bodyLarge?.color,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 16,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Blocked users won\'t be able to message you, and you '
-                    'won\'t see their tasks or messages.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: AppTheme.colorsOf(context).secondaryText,
-                      fontSize: 13,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ),
+          return const Center(
+            child: ArahStateView(
+              icon: Icon(Icons.block_rounded, size: 48, color: MT.sage),
+              title: "You haven't blocked anyone",
+              message: "Blocked users won't be able to message you, and you "
+                  "won't see their tasks or messages.",
             ),
           );
         }
 
         return RefreshIndicator(
-          color: theme.colorScheme.primary,
+          color: MT.champagne,
+          backgroundColor: MT.card,
           onRefresh: _load,
           child: ListView.separated(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(
+              MT.pageHPadding,
+              MT.s8,
+              MT.pageHPadding,
+              MT.s32,
+            ),
             itemCount: _blockedUsers.length + 1,
-            separatorBuilder: (_, index) =>
-                index == 0 ? const SizedBox.shrink() : Divider(height: 1, color: theme.dividerColor),
+            separatorBuilder: (_, index) => index == 0
+                ? const SizedBox.shrink()
+                : const Divider(height: 1, thickness: 1, color: MT.border),
             itemBuilder: (context, index) {
               if (index == 0) {
                 return Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                  padding: const EdgeInsets.fromLTRB(4, MT.s4, 4, MT.s12),
                   child: Text(
                     '${_blockedUsers.length} blocked '
                     '${_blockedUsers.length == 1 ? 'user' : 'users'}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppTheme.colorsOf(context).secondaryText,
-                    ),
+                    style: MT.caption,
                   ),
                 );
               }
@@ -267,51 +205,75 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
               final user = _blockedUsers[index - 1];
               final isUnblocking = _unblockingIds.contains(user.id);
 
-              return ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-                leading: CircleAvatar(
-                  radius: 20,
-                  backgroundColor: AppTheme.arahPurple.withOpacity(0.1),
-                  backgroundImage:
-                      user.photoUrl.isNotEmpty ? NetworkImage(user.photoUrl) : null,
-                  child: user.photoUrl.isEmpty
-                      ? Text(
-                          user.name.isNotEmpty ? user.name[0].toUpperCase() : '?',
-                          style: const TextStyle(
-                              color: AppTheme.arahPurple,
-                              fontWeight: FontWeight.bold),
-                        )
-                      : null,
-                ),
-                title: Text(
-                  user.name,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14.5,
-                    color: theme.textTheme.bodyLarge?.color,
-                  ),
-                ),
-                trailing: SizedBox(
-                  height: 34,
-                  child: OutlinedButton(
-                    onPressed: isUnblocking ? null : () => _confirmUnblock(user),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.arahPurple,
-                      side: const BorderSide(color: AppTheme.arahPurple),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20)),
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: MT.s12),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 22,
+                      backgroundColor: MT.elevated,
+                      backgroundImage: user.photoUrl.isNotEmpty
+                          ? NetworkImage(user.photoUrl)
+                          : null,
+                      child: user.photoUrl.isEmpty
+                          ? Text(
+                              user.name.isNotEmpty
+                                  ? user.name[0].toUpperCase()
+                                  : '?',
+                              style: const TextStyle(
+                                fontFamily: MT.font,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: MT.champagne,
+                              ),
+                            )
+                          : null,
                     ),
-                    child: isUnblocking
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: AppTheme.arahPurple),
-                          )
-                        : const Text('Unblock', style: TextStyle(fontSize: 12)),
-                  ),
+                    const SizedBox(width: MT.s16),
+                    Expanded(
+                      child: Text(
+                        user.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: MT.font,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                          color: MT.text,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: MT.s12),
+                    SizedBox(
+                      height: 38,
+                      child: OutlinedButton(
+                        onPressed:
+                            isUnblocking ? null : () => _confirmUnblock(user),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: MT.champagne,
+                          disabledForegroundColor: MT.textSecondary,
+                          side: BorderSide(
+                            color: MT.champagne.withValues(alpha: 0.5),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          shape: const StadiumBorder(),
+                          textStyle: const TextStyle(
+                            fontFamily: MT.font,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: isUnblocking
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2),
+                              )
+                            : const Text('Unblock'),
+                      ),
+                    ),
+                  ],
                 ),
               );
             },

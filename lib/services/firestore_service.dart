@@ -59,9 +59,9 @@ Future<void> updateUserProfile(
       if (!doc.exists) return {'name': 'Unknown', 'photoUrl': ''};
       final data = doc.data()!;
       return {
-        'name': data['name'] ?? 'Unknown',
-        'photoUrl': data['photoUrl'] ?? '',
-      };
+  'name': data['name'] ?? 'Unknown',
+  'photoUrl': data['profilePicUrl'] ?? data['photoUrl'] ?? '',
+};
     } catch (_) {
       return {'name': 'Unknown', 'photoUrl': ''};
     }
@@ -217,6 +217,25 @@ Future<void> markNotificationAsRead(String id) async {
 
 }
 
+/// Marks every unread notification of [userId] as read (batched, so a
+/// large inbox is handled in chunks of 400 writes).
+Future<void> markAllNotificationsAsRead(String userId) async {
+  final snapshot = await _db
+      .collection('notifications')
+      .where('userId', isEqualTo: userId)
+      .where('isRead', isEqualTo: false)
+      .get();
+
+  final docs = snapshot.docs;
+  for (var i = 0; i < docs.length; i += 400) {
+    final batch = _db.batch();
+    for (final doc in docs.skip(i).take(400)) {
+      batch.update(doc.reference, {'isRead': true});
+    }
+    await batch.commit();
+  }
+}
+
 /// Notify every Seller (or dual-role "Both") user that a new task was
 /// posted, so they can see it as a new opportunity.
 /// NOTE: for Sprint 2 scope this loops over matching users and writes one
@@ -292,6 +311,20 @@ Future<bool> hasUserBlocked(
       .get();
 
   return doc.exists;
+}
+
+/// Live version of [hasUserBlocked]: emits whenever [blockerId] blocks or
+/// unblocks [blockedId], so open chat screens update without a restart.
+/// Errors (e.g. security rules that don't let this user read the other
+/// user's block list) are surfaced on the stream for the caller to handle.
+Stream<bool> watchHasUserBlocked(String blockerId, String blockedId) {
+  return _db
+      .collection('users')
+      .doc(blockerId)
+      .collection('blockedUsers')
+      .doc(blockedId)
+      .snapshots()
+      .map((doc) => doc.exists);
 }
 
 // List everyone [blockerId] has blocked, most recently blocked first.
@@ -658,8 +691,6 @@ Future<List<UserModel>> searchUsers(String query) async {
 
   final search = query.toLowerCase();
 
-  print("Searching for: $search");
-
   final snapshot = await _db
       .collection('users')
       .orderBy('nameLower')
@@ -667,8 +698,6 @@ Future<List<UserModel>> searchUsers(String query) async {
       .endAt(['$search\uf8ff'])
       .limit(10)
       .get();
-
-  print("Found: ${snapshot.docs.length}");
 
   var results = snapshot.docs
       .map((doc) => UserModel.fromMap(doc.data(), doc.id))
@@ -678,19 +707,11 @@ Future<List<UserModel>> searchUsers(String query) async {
 
   final fallbackSnapshot = await _db.collection('users').limit(200).get();
 
-  print("All users: ${fallbackSnapshot.docs.length}");
-
-  for (var doc in fallbackSnapshot.docs) {
-    print(doc.data());
-  }
-
   results = fallbackSnapshot.docs
       .map((doc) => UserModel.fromMap(doc.data(), doc.id))
       .where((user) => user.name.toLowerCase().contains(search))
       .take(10)
       .toList();
-
-  print("Fallback found: ${results.length}");
 
   return results;
 }
@@ -1000,21 +1021,40 @@ Future<void> markMessagesAsRead(
   }
 }
 
-  /// Edit a text message's content. Callers are responsible for enforcing
-  /// the 1-minute edit window client-side (using the message's existing
-  /// `timestamp`) before calling this — this method does not re-check it,
-  /// same as the rest of this service's write methods.
+  /// Edit a text message's content.
+  ///
+  /// Re-reads the stored message and applies the same rules as the UI
+  /// ([Message.canBeEditedBy]: sender only, text only, within
+  /// [Message.editWindow]) so a stale dialog or a modified client can't edit
+  /// outside the window from this code path. This is NOT a substitute for
+  /// the backend rule — Firestore security rules / a Cloud Function must
+  /// enforce the same thing, because anything running on the device can be
+  /// bypassed.
   Future<void> editMessage({
     required String chatId,
     required String messageId,
+    required String editorId,
     required String newContent,
   }) async {
-    await _db
+    final ref = _db
         .collection('chats')
         .doc(chatId)
         .collection('messages')
-        .doc(messageId)
-        .update({
+        .doc(messageId);
+
+    final snap = await ref.get();
+    final data = snap.data();
+    if (!snap.exists || data == null) {
+      throw Exception('This message no longer exists.');
+    }
+    final message = Message.fromMap(data, snap.id);
+    if (!message.canBeEditedBy(editorId)) {
+      throw Exception(
+          'This message can no longer be edited (edits are allowed for '
+          '${Message.editWindow.inMinutes} minute after sending).');
+    }
+
+    await ref.update({
       'content': newContent,
       'isEdited': true,
     });

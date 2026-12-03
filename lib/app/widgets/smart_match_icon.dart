@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../theme/app_theme.dart';
+import '../theme/midnight_teal.dart';
 
 /// Icon used for the "Smart Matches" entry point.
 ///
@@ -25,7 +25,7 @@ class SmartMatchIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final iconColor =
-        color ?? Theme.of(context).iconTheme.color ?? Colors.black87;
+        color ?? Theme.of(context).iconTheme.color ?? MT.text;
 
     return SizedBox(
       width: size,
@@ -41,7 +41,7 @@ class SmartMatchIcon extends StatelessWidget {
               width: size * 0.42,
               height: size * 0.42,
               decoration: BoxDecoration(
-                color: badgeColor ?? AppTheme.arahPurple,
+                color: badgeColor ?? MT.champagne,
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: Theme.of(context).scaffoldBackgroundColor,
@@ -51,7 +51,7 @@ class SmartMatchIcon extends StatelessWidget {
               child: Icon(
                 Icons.bolt,
                 size: size * 0.28,
-                color: badgeIconColor ?? Colors.white,
+                color: badgeIconColor ?? MT.bg,
               ),
             ),
           ),

@@ -35,6 +35,7 @@ class UserModel {
   final bool isAvailable;
   
   final String? photoUrl;
+  final String? coverUrl; // optional profile cover photo
   final String githubUrl;
   final String linkedinUrl;
   final String portfolioUrl;
@@ -83,6 +84,7 @@ class UserModel {
     this.sellerCategory = 'short_term', // default to short-term
     this.isAvailable = true, // default to available
     this.photoUrl,
+    this.coverUrl,
     this.githubUrl = '',
     this.linkedinUrl = '',
     this.portfolioUrl = '',
@@ -132,13 +134,17 @@ class UserModel {
   /// verification program grows.
   bool get isVerified =>
       isCollegeIdVerified && (isGithubVerified || isLinkedinVerified);
-
-  bool isSuspended() => 
-        accountStatus == 'Suspended' &&
-        (suspendedUntil == null || suspendedUntil!.isAfter(DateTime.now()));
+bool isSuspended() =>
+    accountStatus.toLowerCase() == 'suspended' &&
+    (suspendedUntil == null ||
+        suspendedUntil!.isAfter(DateTime.now()));
 
   factory UserModel.fromMap(Map<String, dynamic> map, String id) {
-    final parsedPositiveIds = List<String>.from(map['positiveReviewBuyerIds'] ?? []);
+final parsedPositiveIds = List<String>.from(
+  map['positiveReviewBuyerIds'] ??
+      map['positiveReviewbuyerids'] ??
+      [],
+);
     return UserModel(
       id: id,
       name: map['name'] ?? '',
@@ -153,7 +159,8 @@ class UserModel {
       skills: List<String>.from(map['skills'] ?? []),
       sellerCategory: map['sellerCategory'] ?? 'short_term',
       isAvailable: map['isAvailable'] ?? true,
-      photoUrl: map['photoUrl'],
+      photoUrl: map['profilePicUrl'] ?? map['photoUrl'],
+      coverUrl: map['coverPicUrl'],
       githubUrl: map['githubUrl'] ?? '',
       linkedinUrl: map['linkedinUrl'] ?? '',
       portfolioUrl: map['portfolioUrl'] ?? '',
@@ -175,8 +182,7 @@ class UserModel {
       responseRate: (map['responseRate'] as num?)?.toDouble(),
       isLongtermEligible: map['isLongtermEligible'] ?? false,
       isLongTermPaused: map['isLongTermPaused'] ?? false,
-      accountStatus: map['accountStatus'] ?? 'Active',
-      suspensionReason: map['suspensionReason'],
+accountStatus: (map['accountStatus'] ?? 'active').toString().toLowerCase(),      suspensionReason: map['suspensionReason'],
       suspendedUntil: _parseDate(map['suspendedUntil']),
       appealStatus: map['appealStatus'] ?? 'None',
     );
@@ -209,7 +215,8 @@ class UserModel {
       'sellerCategory': sellerCategory,
       'isAvailable': isAvailable,
       'photoUrl': photoUrl,
-      'githubUrl': githubUrl,
+      'profilePicUrl': photoUrl,
+      'coverPicUrl': coverUrl,
       'linkedinUrl': linkedinUrl,
       'portfolioUrl': portfolioUrl,
       'country': country,
@@ -250,6 +257,7 @@ class UserModel {
     String? sellerCategory,
     bool? isAvailable,
     String? photoUrl,
+    String? coverUrl,
     String? githubUrl,
     String? linkedinUrl,
     String? portfolioUrl,
@@ -292,6 +300,7 @@ class UserModel {
       sellerCategory: sellerCategory ?? this.sellerCategory,
       isAvailable: isAvailable ?? this.isAvailable,
       photoUrl: photoUrl ?? this.photoUrl,
+      coverUrl: coverUrl ?? this.coverUrl,
       githubUrl: githubUrl ?? this.githubUrl,
       linkedinUrl: linkedinUrl ?? this.linkedinUrl,
       portfolioUrl: portfolioUrl ?? this.portfolioUrl,

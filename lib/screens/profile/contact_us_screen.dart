@@ -1,156 +1,149 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_motion.dart';
+import '../../app/widgets/brand/arah_settings.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 
 class ContactUsScreen extends StatelessWidget {
   const ContactUsScreen({super.key});
 
-  Future<void> _openLink(String url) async {
+  Future<void> _openLink(BuildContext context, String url) async {
     final uri = Uri.parse(url);
 
     if (await canLaunchUrl(uri)) {
-await launchUrl(
-  uri,
-  mode: LaunchMode.platformDefault,
-);      
+      await launchUrl(
+        uri,
+        mode: LaunchMode.platformDefault,
+      );
+    } else if (context.mounted) {
+      arahShowToast(context, "Couldn't open that link.", isError: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppTheme.colorsOf(context);
-
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        title: const Text("Contact Us"),
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            _contactTile(
-              context: context,
-              icon: Icons.email_outlined,
-              title: "Support Email",
-              subtitle: "insidearah@gmail.com",
-              onTap: () {
-                _openLink("mailto:insidearah@gmail.com");
-              },
-            ),
-
-            _contactTile(
-              context: context,
-              icon: Icons.camera_alt_outlined,
-              title: "Instagram",
-              subtitle: "@_arahco",
-              onTap: () {
-                _openLink("https://instagram.com/_arahco");
-              },
-            ),
-
-            _contactTile(
-              context: context,
-              icon: Icons.work_outline,
-              title: "LinkedIn",
-              subtitle: "Disha Sharma",
-              onTap: () {
-                _openLink("https://linkedin.com");
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _contactTile({
-    required BuildContext context,
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    final colors = AppTheme.colorsOf(context);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: colors.card,
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: colors.shadow,
-                blurRadius: 12,
-                offset: const Offset(0, 5),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 56,
-                height: 56,
-                decoration: BoxDecoration(
-                  color: AppTheme.arahPurple.withOpacity(.12),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  icon,
-                  color: AppTheme.arahPurple,
-                  size: 28,
-                ),
-              ),
-
-              const SizedBox(width: 18),
-
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    return ArahScaffold(
+      body: Column(
+        children: [
+          const ArahSettingsHeader(title: 'Contact Us'),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(
+                    MT.pageHPadding,
+                    MT.s16,
+                    MT.pageHPadding,
+                    MT.s32,
+                  ),
                   children: [
                     Text(
-                      title,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      'We’d love to hear from you',
+                      style: MT.display.copyWith(fontSize: 26),
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      subtitle,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: colors.secondaryText,
-                      ),
+                    const SizedBox(height: MT.s8),
+                    const Text(
+                      'Reach the ARAH team through any of these channels.',
+                      style: MT.body,
+                    ),
+                    const SizedBox(height: 28),
+                    _ChannelTile(
+                      icon: Icons.email_outlined,
+                      title: 'Support Email',
+                      subtitle: 'insidearah@gmail.com',
+                      onTap: () =>
+                          _openLink(context, 'mailto:insidearah@gmail.com'),
+                    ),
+                    const SizedBox(height: MT.s12),
+                    _ChannelTile(
+                      icon: Icons.camera_alt_outlined,
+                      title: 'Instagram',
+                      subtitle: '@_arahco',
+                      onTap: () =>
+                          _openLink(context, 'https://instagram.com/_arahco'),
+                    ),
+                    const SizedBox(height: MT.s12),
+                    _ChannelTile(
+                      icon: Icons.work_outline,
+                      title: 'LinkedIn',
+                      subtitle: 'Disha Sharma',
+                      onTap: () =>
+                          _openLink(context, 'https://linkedin.com'),
                     ),
                   ],
                 ),
               ),
-
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: AppTheme.arahPurple.withOpacity(.08),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 16,
-                  color: AppTheme.arahPurple,
-                ),
-              ),
-            ],
+            ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One contact channel. A roomy tappable surface with an "opens elsewhere"
+/// arrow, so it reads as a destination rather than a settings row.
+class _ChannelTile extends StatelessWidget {
+  const _ChannelTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ArahPressable(
+      onTap: onTap,
+      color: MT.card,
+      side: const BorderSide(color: MT.border),
+      borderRadius: BorderRadius.circular(MT.radiusCard),
+      child: Padding(
+        padding: const EdgeInsets.all(MT.s16 + MT.s4),
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: const BoxDecoration(
+                color: MT.elevated,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 24, color: MT.champagne),
+            ),
+            const SizedBox(width: MT.s16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontFamily: MT.font,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: MT.text,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: MT.body.copyWith(fontSize: 14)),
+                ],
+              ),
+            ),
+            const SizedBox(width: MT.s8),
+            const Icon(
+              Icons.north_east_rounded,
+              size: 18,
+              color: MT.textSecondary,
+            ),
+          ],
         ),
       ),
     );

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../../app/theme/app_theme.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
+import '../../app/theme/midnight_scope.dart';
+import '../../app/theme/midnight_teal.dart';
+import 'widgets/chat_widgets.dart';
 
 class ChatMessage {
   final String text;
@@ -98,131 +101,136 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        foregroundColor: Theme.of(context).appBarTheme.iconTheme?.color,
-  automaticallyImplyLeading: false,
-  backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-  surfaceTintColor: Colors.transparent,
-  scrolledUnderElevation: 0,
-  elevation: 0,
-        titleSpacing: 0,
-        title: Row(
-          children: [
-            Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: AppTheme.arahPurple.withOpacity(0.1),
-              ),
-              padding: const EdgeInsets.all(6),
-              child: const Icon(Icons.psychology, color: AppTheme.arahPurple, size: 24),
+    return Theme(
+      data: MTScope.theme,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: MT.overlay,
+        child: Scaffold(
+          backgroundColor: MT.bg,
+          appBar: AppBar(
+            automaticallyImplyLeading: false,
+            backgroundColor: MT.bg,
+            surfaceTintColor: Colors.transparent,
+            scrolledUnderElevation: 0,
+            elevation: 0,
+            leadingWidth: 52,
+            titleSpacing: 0,
+            leading: IconButton(
+              tooltip: 'Back',
+              icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+              onPressed: () => Navigator.pop(context),
             ),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            title: Row(
               children: [
-                Text(
-                  "Arah Assistant",
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: MT.champagne.withValues(alpha: 0.14),
                   ),
+                  child: const Icon(Icons.auto_awesome_rounded,
+                      color: MT.champagne, size: 20),
                 ),
-                const Text(
-                  "AI Bot - active",
-                  style: TextStyle(fontSize: 12, color: AppTheme.successGreen),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Arah Assistant',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: MT.title.copyWith(fontSize: 16.5)),
+                      Row(
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: const BoxDecoration(
+                                color: MT.sage, shape: BoxShape.circle),
+                          ),
+                          const SizedBox(width: 5),
+                          Text('AI Bot - active',
+                              style: MT.caption.copyWith(
+                                  fontSize: 12, color: MT.sage)),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-          ],
-        ),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, size: 20),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-              itemCount: _messages.length,
-              itemBuilder: (context, index) {
-                final message = _messages[index];
-                return _buildMessageBubble(message);
-              },
+            bottom: const PreferredSize(
+              preferredSize: Size.fromHeight(1),
+              child: Divider(height: 1, thickness: 1, color: MT.border),
             ),
           ),
-          if (_isTyping)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8),
-              child: Row(
-                children: [
-                  Text(
-                    "Arah Assistant is typing...",
-                    style: TextStyle(fontSize: 13, color: AppTheme.colorsOf(context).secondaryText, fontStyle: FontStyle.italic),
-                  ),
-                ],
+          body: Column(
+            children: [
+              Expanded(
+                child: ListView.builder(
+                  controller: _scrollController,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+                  itemCount: _messages.length,
+                  itemBuilder: (context, index) {
+                    final message = _messages[index];
+                    final prev = index > 0 ? _messages[index - 1] : null;
+                    return Padding(
+                      padding: EdgeInsets.only(
+                          top: (prev != null && prev.isMe == message.isMe)
+                              ? 2
+                              : 8),
+                      child: _buildMessageBubble(message),
+                    );
+                  },
+                ),
               ),
-            ),
-          _buildSuggestionsList(),
-          _buildInput(),
-        ],
+              if (_isTyping)
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      "Arah Assistant is typing...",
+                      style: MT.caption.copyWith(fontStyle: FontStyle.italic),
+                    ),
+                  ),
+                ),
+              _buildSuggestionsList(),
+              _buildInput(),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildMessageBubble(ChatMessage msg) {
-    return Align(
-      alignment: msg.isMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.75,
-        ),
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 4),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: msg.isMe ? AppTheme.arahPurple : Theme.of(context).cardColor,
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(12),
-              topRight: const Radius.circular(12),
-              bottomLeft: msg.isMe ? const Radius.circular(12) : const Radius.circular(0),
-              bottomRight: msg.isMe ? const Radius.circular(0) : const Radius.circular(12),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: AppTheme.colorsOf(context).shadow,
-                blurRadius: 2,
-                offset: const Offset(0, 1),
-              )
-            ],
-          ),
-          child: Text(
-            msg.text,
-            style: TextStyle(
-              color: msg.isMe
-                  ? Colors.white
-                  : Theme.of(context).textTheme.bodyLarge?.color,
-              fontSize: 14.5,
-              height: 1.4,
-            ),
-          ),
+    return ChatBubbleShell(
+      isMe: msg.isMe,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Text(
+        msg.text,
+        style: MT.body.copyWith(
+          color: msg.isMe ? MT.bg : MT.text,
+          fontSize: 14.5,
+          height: 1.4,
         ),
       ),
     );
   }
 
   Widget _buildSuggestionsList() {
-    return Container(
-      height: 48,
-      padding: const EdgeInsets.symmetric(vertical: 6),
+    return SizedBox(
+      height: 52,
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         itemCount: _suggestions.length,
         itemBuilder: (context, index) {
           final suggestion = _suggestions[index];
@@ -231,11 +239,14 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
             child: ActionChip(
               label: Text(
                 suggestion,
-                style: const TextStyle(color: AppTheme.arahPurple, fontSize: 13, fontWeight: FontWeight.w500),
+                style: MT.label.copyWith(
+                    color: MT.champagne,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500),
               ),
-              backgroundColor: Theme.of(context).cardColor,
-              side: const BorderSide(color: AppTheme.arahPurple, width: 1),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              backgroundColor: MT.card,
+              side: BorderSide(color: MT.champagne.withValues(alpha: 0.45)),
+              shape: const StadiumBorder(),
               onPressed: () => _handleSend(suggestion),
             ),
           );
@@ -245,42 +256,11 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
   }
 
   Widget _buildInput() {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Container(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).inputDecorationTheme.fillColor,
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: TextField(
-                  controller: _controller,
-                  decoration: const InputDecoration(
-                    hintText: "Ask something...",
-                    border: InputBorder.none,
-                  ),
-                  onSubmitted: _handleSend,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              decoration: const BoxDecoration(
-                color: AppTheme.arahPurple,
-                shape: BoxShape.circle,
-              ),
-              child: IconButton(
-                icon: const Icon(Icons.send, color: Colors.white, size: 20),
-                onPressed: () => _handleSend(_controller.text),
-              ),
-            ),
-          ],
-        ),
-      ),
+    return ChatInputBar(
+      controller: _controller,
+      hint: 'Ask something...',
+      multiline: false,
+      onSend: () => _handleSend(_controller.text),
     );
   }
 }

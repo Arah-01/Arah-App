@@ -570,7 +570,7 @@ class BuyerCategoryChips extends StatelessWidget {
             children: [
               for (final c in cats)
                 Center(
-                  child: _Pill(
+                  child: ArahChoicePill(
                     label: c,
                     selected: c == selected,
                     onTap: () => onSelect(c),
@@ -593,7 +593,7 @@ class BuyerCategoryChips extends StatelessWidget {
                     children: [
                       for (final s in subs)
                         Center(
-                          child: _Pill(
+                          child: ArahChoicePill(
                             label: s,
                             selected: s == selectedSub,
                             compact: true,
@@ -605,61 +605,6 @@ class BuyerCategoryChips extends StatelessWidget {
                 ),
         ),
       ],
-    );
-  }
-}
-
-class _Pill extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final bool compact;
-  final VoidCallback onTap;
-
-  const _Pill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.compact = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: Semantics(
-        button: true,
-        selected: selected,
-        label: label,
-        excludeSemantics: true,
-        child: Material(
-          animationDuration: arahDuration(context, 160),
-          color: selected ? MT.elevated : Colors.transparent,
-          shape: StadiumBorder(
-            side: BorderSide(
-              color:
-                  selected ? MT.sage.withValues(alpha: 0.55) : MT.border,
-            ),
-          ),
-          child: InkWell(
-            customBorder: const StadiumBorder(),
-            onTap: onTap,
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: compact ? 14 : 18,
-                vertical: compact ? 8 : 11,
-              ),
-              child: Text(
-                label,
-                style: MT.label.copyWith(
-                  fontSize: compact ? 12.5 : 13.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected ? MT.text : MT.textSecondary,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -803,30 +748,54 @@ class _BuyerSkeletonListState extends State<BuyerSkeletonList>
 class BuyerEmptyState extends StatelessWidget {
   /// True when search / category / filters are narrowing the list.
   final bool filtered;
+
+  /// What is narrowing the list. Only the matching actions are offered.
+  final bool hasSearch;
+  final bool hasFilters; // category, sub-category or Filters-sheet options
+
+  /// Clears only the search text (keeps category and filters).
+  final VoidCallback onBroadenSearch;
+
+  /// Clears category, sub-category and Filters-sheet options (keeps search).
   final VoidCallback onClearFilters;
+
+  /// Resets search, category and filters in one go.
+  final VoidCallback onExploreAll;
   final VoidCallback onPostTask;
 
   const BuyerEmptyState({
     super.key,
     required this.filtered,
+    required this.onBroadenSearch,
     required this.onClearFilters,
+    required this.onExploreAll,
     required this.onPostTask,
+    this.hasSearch = false,
+    this.hasFilters = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    return _CenteredState(
-      icon: const ArahSymbol(size: 52, color: MT.elevated),
-      title: filtered ? 'Nothing matches yet' : 'No open tasks right now',
-      message: filtered
-          ? 'Try a different search, or clear your filters.'
-          : 'Post a task and sellers can start applying.',
-      action: filtered
-          ? ArahOutlinedButton(label: 'Clear filters', onPressed: onClearFilters)
-          : ArahPrimaryButton(
+    if (!filtered) {
+      return ArahStateView(
+        icon: const ArahSymbol(size: 52, color: MT.elevated),
+        title: 'No open tasks right now',
+        message: 'Post a task and sellers can start applying.',
+        actions: [
+          ArahPrimaryButton(
               label: 'Post a task',
               icon: Icons.add_rounded,
               onPressed: onPostTask),
+        ],
+      );
+    }
+
+    return ArahNoResultsState(
+      hasSearch: hasSearch,
+      hasFilters: hasFilters,
+      onBroadenSearch: onBroadenSearch,
+      onClearFilters: onClearFilters,
+      onExploreAll: onExploreAll,
     );
   }
 }
@@ -837,46 +806,11 @@ class BuyerErrorState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _CenteredState(
+    return ArahStateView(
       icon: const Icon(Icons.cloud_off_rounded, size: 44, color: MT.sage),
       title: "Couldn't load tasks",
       message: 'Check your connection and try again.',
-      action: ArahPrimaryButton(label: 'Retry', onPressed: onRetry),
-    );
-  }
-}
-
-class _CenteredState extends StatelessWidget {
-  final Widget icon;
-  final String title;
-  final String message;
-  final Widget action;
-  const _CenteredState({
-    required this.icon,
-    required this.title,
-    required this.message,
-    required this.action,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 24, 32, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          icon,
-          const SizedBox(height: 16),
-          Text(title, style: MT.title, textAlign: TextAlign.center),
-          const SizedBox(height: 8),
-          Text(message, style: MT.body, textAlign: TextAlign.center),
-          const SizedBox(height: 24),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 220),
-            child: action,
-          ),
-        ],
-      ),
+      actions: [ArahPrimaryButton(label: 'Retry', onPressed: onRetry)],
     );
   }
 }

@@ -3,7 +3,7 @@ import '../../services/review_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../models/review_model.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_teal.dart';
 class AddReviewScreen extends StatefulWidget {
 final String userId;
 final String taskId;
@@ -118,8 +118,8 @@ await ReviewService().addReview(review);
                     Icons.star,
                     size: 35,
                     color: index < rating
-                        ? AppTheme.warningAmber
-                        : AppTheme.colorsOf(context).border,
+                        ? MT.champagne
+                        : MT.border,
                   ),
 
                 );

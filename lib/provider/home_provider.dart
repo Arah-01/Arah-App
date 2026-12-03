@@ -2,14 +2,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/task_model.dart';
 import '../services/firestore_service.dart';
+import '../utils/task_filter.dart';
 
 class HomeProvider with ChangeNotifier {
   String _selectedCategory = "All";
   String? _selectedSubCategory;
   String _searchQuery = "";
   double? _maxBudget;
+  double? _minBudget;
+  String? _selectedSkill;
   List<TaskModel> _firestoreTasks = [];
   bool _isLoadingTasks = false;
+  bool _hasLoadError = false;
   StreamSubscription<List<TaskModel>>? _taskSubscription;
 
   final FirestoreService _firestoreService = FirestoreService();
@@ -20,48 +24,27 @@ class HomeProvider with ChangeNotifier {
   String? get selectedSubCategory => _selectedSubCategory;
   String get searchQuery => _searchQuery;
   double? get maxBudget => _maxBudget;
+  double? get minBudget => _minBudget;
+  String? get selectedSkill => _selectedSkill;
+
+  /// Number of Filters-sheet options active (price range, skill).
+  int get sheetFilterCount => _currentFilter.sheetFilterCount;
+
+  TaskFilter get _currentFilter => TaskFilter(
+        query: _searchQuery,
+        category: _selectedCategory,
+        subCategory: _selectedSubCategory,
+        minPrice: _minBudget,
+        maxPrice: _maxBudget,
+        skill: _selectedSkill,
+      );
   bool get isLoadingTasks => _isLoadingTasks;
+  bool get hasLoadError => _hasLoadError;
 
   /// All open tasks from Firestore (already filtered by subscribeToOpenTasks)
   List<TaskModel> get allTasks => _firestoreTasks;
 
-  List<TaskModel> get filteredTasks {
-    List<TaskModel> result = _firestoreTasks;
-
-    if (_selectedCategory != "All") {
-      result = result
-          .where((task) => task.category == _selectedCategory)
-          .toList();
-
-      if (_selectedSubCategory != null) {
-        result = result
-            .where((task) => task.subCategory == _selectedSubCategory)
-            .toList();
-      }
-    }
-
-    if (_searchQuery.isNotEmpty) {
-      result = result
-          .where((task) =>
-              task.title.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-              task.description.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-              task.tags.any((tag) => tag.toLowerCase().contains(_searchQuery.toLowerCase())))
-          .toList();
-    }
-
-    if (_maxBudget != null) {
-      result = result.where((task) {
-        final priceString = task.price.replaceAll(RegExp(r'[^0-9]'), '');
-        if (priceString.isNotEmpty) {
-          final price = double.tryParse(priceString) ?? 0;
-          return price <= _maxBudget!;
-        }
-        return true;
-      }).toList();
-    }
-
-    return result;
-  }
+  List<TaskModel> get filteredTasks => _currentFilter.apply(_firestoreTasks);
 
   // ─── Load from Firestore ───────────────────────────────────────────────────
 
@@ -70,6 +53,7 @@ class HomeProvider with ChangeNotifier {
   void subscribeToOpenTasks({String excludeUserId = ''}) {
     _taskSubscription?.cancel();
     _isLoadingTasks = true;
+    _hasLoadError = false;
     notifyListeners();
 
     // Always fetch all open tasks so users can see their own requests on the home feeds
@@ -79,11 +63,13 @@ class HomeProvider with ChangeNotifier {
       (tasks) {
         _firestoreTasks = tasks;
         _isLoadingTasks = false;
+        _hasLoadError = false;
         notifyListeners();
       },
       onError: (e) {
         debugPrint('HomeProvider stream error: $e');
         _isLoadingTasks = false;
+        _hasLoadError = true;
         notifyListeners();
       },
     );
@@ -120,7 +106,17 @@ class HomeProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Sets the Filters-sheet values in one go (null = "Any").
+  void updateSheetFilters({double? minPrice, double? maxPrice, String? skill}) {
+    _minBudget = minPrice;
+    _maxBudget = maxPrice;
+    _selectedSkill = (skill == null || skill.isEmpty) ? null : skill;
+    notifyListeners();
+  }
+
   void resetFilters() {
+    _minBudget = null;
+    _selectedSkill = null;
     _selectedCategory = "All";
     _selectedSubCategory = null;
     _searchQuery = "";

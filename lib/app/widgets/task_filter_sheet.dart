@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import 'brand/arah_ui.dart';
 
 /// "Filters" bottom sheet shared by the Buyer and Seller home screens:
 /// a price range and a skill. (Category / sub-category stay on the chip rows
@@ -109,31 +110,17 @@ Future<void> showTaskFilterSheet(
                     )
                   else
                     Wrap(
-                      spacing: 8,
+                      // ArahChoicePill carries its own 8px right margin.
+                      spacing: 0,
                       runSpacing: 8,
                       children: skills.map((s) {
                         final isSelected = selectedSkill?.toLowerCase() ==
                             s.toLowerCase();
-                        return ChoiceChip(
-                          label: Text(
-                            s,
-                            style: TextStyle(
-                              color: isSelected
-                                  ? theme.colorScheme.onPrimary
-                                  : theme.textTheme.bodyLarge?.color,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
+                        return ArahChoicePill(
+                          label: s,
                           selected: isSelected,
-                          selectedColor: theme.colorScheme.primary,
-                          backgroundColor: theme.cardColor,
-                          side: BorderSide(
-                            color: isSelected
-                                ? theme.colorScheme.primary
-                                : colors.border,
-                          ),
-                          showCheckmark: false,
-                          onSelected: (_) => setSheetState(() {
+                          compact: true,
+                          onTap: () => setSheetState(() {
                             selectedSkill = isSelected ? null : s;
                           }),
                         );

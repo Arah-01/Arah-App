@@ -29,6 +29,22 @@ class NotificationModel {
     this.messageCount = 1,
   });
 
+  NotificationModel copyWith({bool? isRead}) {
+    return NotificationModel(
+      id: id,
+      userId: userId,
+      title: title,
+      message: message,
+      type: type,
+      createdAt: createdAt,
+      isRead: isRead ?? this.isRead,
+      chatId: chatId,
+      senderId: senderId,
+      senderName: senderName,
+      messageCount: messageCount,
+    );
+  }
+
   factory NotificationModel.fromMap(
     Map<String, dynamic> map,
     String id,

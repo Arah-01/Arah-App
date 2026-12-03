@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../app/brand/arah_logo.dart';
 import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_motion.dart';
 import '../../app/widgets/brand/arah_ui.dart';
 import '../../provider/user_provider.dart';
 import '../../provider/home_provider.dart';
@@ -37,6 +38,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   final _formKey = GlobalKey<FormState>();
   final _usernameCtrl = TextEditingController();
   final _collegeCtrl = TextEditingController();
+  final _dobKey = GlobalKey(); // to scroll the DOB row into view on error
 
   DateTime? _dateOfBirth;
   String _experienceLevel = 'Beginner';
@@ -143,8 +145,19 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
 
   Future<void> _completeSetup() async {
     if (_isSaving) return;
-    if (!_formKey.currentState!.validate()) return;
+    if (!_formKey.currentState!.validate()) {
+      // The button is pinned below the form: show the first problem field.
+      arahScrollToFirstError(_formKey.currentContext!);
+      return;
+    }
     if (_dateOfBirth == null) {
+      final dobContext = _dobKey.currentContext;
+      if (dobContext != null) {
+        Scrollable.ensureVisible(dobContext,
+            alignment: 0.3,
+            duration: arahDuration(context, 250),
+            curve: Curves.easeOut);
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please select your date of birth.')),
       );
@@ -231,7 +244,10 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   Widget build(BuildContext context) {
     final isSeller = SellerRules.isSellingRole(_role);
     return ArahScaffold(
-      body: SingleChildScrollView(
+      body: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(
             MT.pageHPadding, 20, MT.pageHPadding, 28),
@@ -384,19 +400,21 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 28),
-              _Reveal(
-                index: 6,
-                child: ArahPrimaryButton(
-                  label: 'Complete setup',
-                  icon: Icons.arrow_forward_rounded,
-                  loading: _isSaving,
-                  onPressed: _isSaving ? null : _completeSetup,
-                ),
-              ),
             ],
           ),
         ),
+            ),
+          ),
+          // Pinned above the keyboard so the action is always reachable.
+          ArahStickyActionBar(
+            child: ArahPrimaryButton(
+              label: 'Complete setup',
+              icon: Icons.arrow_forward_rounded,
+              loading: _isSaving,
+              onPressed: _isSaving ? null : _completeSetup,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -462,6 +480,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   Widget _dobField() {
     final has = _dateOfBirth != null;
     return Column(
+      key: _dobKey,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(

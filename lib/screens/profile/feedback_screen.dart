@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../services/firestore_service.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_settings.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 
 class FeedbackScreen extends StatefulWidget {
   const FeedbackScreen({super.key});
@@ -19,10 +21,11 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
   Future<void> submitFeedback() async {
     if (subjectController.text.trim().isEmpty ||
         messageController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Please fill in all fields."),
-        ),
+      arahShowToast(
+        context,
+        "Please fill in all fields.",
+        isError: true,
+        abovePinnedBar: true,
       );
       return;
     }
@@ -30,10 +33,11 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
     final user = FirebaseAuth.instance.currentUser;
 
     if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Please log in first."),
-        ),
+      arahShowToast(
+        context,
+        "Please log in first.",
+        isError: true,
+        abovePinnedBar: true,
       );
       return;
     }
@@ -53,25 +57,20 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
       messageController.clear();
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: AppTheme.colorsOf(context).success,
-            content: const Text(
-              "Your feedback has been sent successfully.\n"
-              "We'll get back to you as soon as possible.",
-            ),
-          ),
+        arahShowToast(
+          context,
+          "Your feedback has been sent successfully.\n"
+          "We'll get back to you as soon as possible.",
+          abovePinnedBar: true,
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: AppTheme.colorsOf(context).error,
-            content: Text(
-              "Failed to send feedback.\n$e",
-            ),
-          ),
+        arahShowToast(
+          context,
+          "Failed to send feedback.\n$e",
+          isError: true,
+          abovePinnedBar: true,
         );
       }
     } finally {
@@ -92,52 +91,77 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        elevation: 0,
-        title: const Text("Send Feedback"),
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            TextField(
-              controller: subjectController,
-              decoration: const InputDecoration(
-                labelText: "Subject",
+    return ArahScaffold(
+      body: Column(
+        children: [
+          const ArahSettingsHeader(title: 'Send Feedback'),
+          Expanded(
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(
+                MT.pageHPadding,
+                MT.s16,
+                MT.pageHPadding,
+                MT.s32,
               ),
-            ),
-
-            const SizedBox(height: 20),
-
-            TextField(
-              controller: messageController,
-              maxLines: 5,
-              decoration: const InputDecoration(
-                labelText: "Feedback Message",
-              ),
-            ),
-
-            const SizedBox(height: 30),
-
-            ElevatedButton(
-              onPressed: loading ? null : submitFeedback,
-              child: loading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Help us improve ARAH',
+                        style: MT.display.copyWith(fontSize: 26),
                       ),
-                    )
-                  : const Text("Send Feedback"),
+                      const SizedBox(height: MT.s8),
+                      const Text(
+                        "Tell us what's working, what isn't, or what you'd "
+                        'like to see next.',
+                        style: MT.body,
+                      ),
+                      const SizedBox(height: 28),
+                      ArahTextField(
+                        controller: subjectController,
+                        label: 'Subject',
+                        hint: 'What is this about?',
+                        enabled: !loading,
+                        textInputAction: TextInputAction.next,
+                        textCapitalization: TextCapitalization.sentences,
+                      ),
+                      const SizedBox(height: 20),
+                      ArahTextField(
+                        controller: messageController,
+                        label: 'Feedback Message',
+                        hint: 'Share the details…',
+                        enabled: !loading,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.newline,
+                        textCapitalization: TextCapitalization.sentences,
+                        minLines: 5,
+                        maxLines: 8,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ],
-        ),
+          ),
+          ArahStickyActionBar(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: ArahPrimaryButton(
+                  label: 'Send Feedback',
+                  icon: Icons.send_rounded,
+                  loading: loading,
+                  onPressed: loading ? null : submitFeedback,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

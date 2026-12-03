@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="400" height="400">
+  <rect width="100" height="100" fill="#092D30"/>
+  <defs>
+    <g id="half" fill="#CBB99D">
+      <path d="M4 40 A46 46 0 0 0 47.5 85.93 L47.5 73.91 A34 34 0 0 1 16 40 Z"/>
+      <path d="M47.5 68.39 A28.5 28.5 0 0 1 21.5 40 C21.5 35 33 33 47.5 53 Z"/>
+      <path d="M22 14.5 L22 30 C32 28 42 35 47.5 46 L47.5 38 C46 24 38 14.5 28 14.5 Z"/>
+    </g>
+  </defs>
+  <g transform="translate(0,3)">
+    <use href="#half"/>
+    <use href="#half" transform="translate(100,0) scale(-1,1)"/>
+  </g>
+</svg>

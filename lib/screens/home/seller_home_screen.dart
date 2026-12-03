@@ -1,26 +1,39 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:provider/provider.dart';
-import '../../app/theme/app_theme.dart';
+import '../../app/brand/arah_logo.dart';
+import '../../app/theme/midnight_scope.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_task_card.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 import '../../app/widgets/bottom_nav_bar.dart';
-import '../../app/widgets/smart_match_icon.dart';
 import '../../provider/home_provider.dart';
 import '../../provider/user_provider.dart';
 import '../../utils/seller_rules.dart';
 import '../../utils/task_filter.dart';
 import '../../app/widgets/task_filter_sheet.dart';
-import '../../app/widgets/load_error_view.dart';
-import '../../app/widgets/user_search_results.dart';
 import '../../provider/user_search_controller.dart';
-import '../../models/user_model.dart';
 import '../notifications/notifications_screen.dart';
 import '../matching/smart_matches_screen.dart';
 import '../../provider/notification_provider.dart';
 import '../../provider/order_provider.dart';
 import '../../models/task_model.dart';
 import '../../services/firestore_service.dart';
-import '../../data/categories.dart';
 import 'home_screen.dart';
 import 'task_detail_screen.dart';
+import 'widgets/buyer_home_widgets.dart'
+    show
+        BuyerAvatar,
+        BuyerCategoryChips,
+        BuyerErrorState,
+        BuyerSearchBar,
+        BuyerSkeletonList,
+        BuyerStaleBanner,
+        PinnedBox,
+        buyerHPad;
+import 'widgets/seller_home_widgets.dart';
 import '../chat/chat_screen.dart';
 
 class SellerHomeScreen extends StatefulWidget {
@@ -39,6 +52,8 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
   String? _selectedSkill;
   final UserSearchController _userSearch = UserSearchController();
   final TextEditingController _searchCtrl = TextEditingController();
+  // Task whose "Message to Bid" is opening a chat (shows a spinner, ignores taps).
+  String? _biddingTaskId;
 
   @override
   void dispose() {
@@ -47,21 +62,34 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
     super.dispose();
   }
 
+  void _push(Widget screen) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+  }
+
+  void _onSearchChanged(String value) {
+    setState(() => _searchQuery = value);
+    final up = context.read<UserProvider>();
+    _userSearch.onQueryChanged(
+      value,
+      excludeIds: {up.uid, ...up.blockedUserIds},
+    );
+  }
+
+  Future<void> _refresh() async {
+    final uid = context.read<UserProvider>().uid;
+    context.read<HomeProvider>().subscribeToOpenTasks(excludeUserId: uid);
+  }
+
   @override
   Widget build(BuildContext context) {
     final userProvider = context.watch<UserProvider>();
     final homeProvider = context.watch<HomeProvider>();
-    final profileImage = userProvider.profileImageFile;
-    final role = userProvider.role;
-    final canSwitchToBuyer = role == 'Both';
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final colorScheme = theme.colorScheme;
+    final unread =
+        context.select<NotificationProvider, int>((p) => p.unreadCount);
 
     // Filter from the real Firestore tasks (already excludes own tasks).
     // Same TaskFilter as the Buyer screen, so search + category + price +
-    // skill all combine consistently (the old local budget value here was
-    // never actually applied).
+    // skill all combine consistently.
     final filter = TaskFilter(
       query: _searchQuery,
       category: _selectedCategory,
@@ -74,305 +102,184 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
       homeProvider.allTasks.where((t) => !userProvider.isUserBlocked(t.buyerId)),
     );
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        elevation: 0,
-        leadingWidth: 0,
-        title: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: theme.inputDecorationTheme.fillColor,
-                borderRadius: BorderRadius.circular(8),
-                image: profileImage != null
-                    ? DecorationImage(
-                        image: FileImage(profileImage),
-                        fit: BoxFit.cover,
-                      )
-                    : null,
-              ),
-              child: profileImage == null
-                  ? Padding(
-                      padding: const EdgeInsets.all(4.0),
-                      child: Image.asset(
-                        "assets/images/Arah_bg.png",
-                        fit: BoxFit.contain,
-                      ),
-                    )
-                  : null,
-            ),
-            const SizedBox(width: 12),
-            Text(
-              "Find Work",
-              style: TextStyle(
-                color: Theme.of(context).textTheme.headlineLarge?.color,
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const SmartMatchIcon(size: 24),
-            tooltip: 'Smart Matches',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const SmartMatchesScreen(),
-                ),
-              );
-            },
-          ),
-          // Notifications icon — kept identical to BuyerHomeScreen's so the
-          // bell icon and unread indicator look the same in both modes.
-          Consumer<NotificationProvider>(
-            builder: (context, notificationProvider, child) {
-              final unreadCount = notificationProvider.unreadCount;
+    final isLoading = homeProvider.isLoadingTasks && tasks.isEmpty;
+    final hasError = homeProvider.hasLoadError;
+    final showError = hasError && tasks.isEmpty && !isLoading;
+    final hasSearch = _searchQuery.trim().isNotEmpty;
+    final hasFilterOptions = _selectedCategory != 'All' || _filterCount > 0;
+    final hasFilters = hasSearch || hasFilterOptions;
 
-              return IconButton(
-                tooltip: 'Notifications',
-                onPressed: () {
-                  Navigator.push(
+    final firstName = userProvider.name.trim().isEmpty
+        ? ''
+        : userProvider.name.trim().split(RegExp(r'\s+')).first;
+    final hPad = buyerHPad(context);
+
+    // Search row height follows the system text size so it never clips.
+    final textScale = MediaQuery.textScalerOf(context).scale(15) / 15;
+    final fieldH = math.max(52.0, 30 + 22.5 * textScale);
+
+    return Theme(
+      data: MTScope.theme,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: MT.overlay,
+        child: Scaffold(
+          backgroundColor: MT.bg,
+          bottomNavigationBar: const ArahBottomNavBar(
+            currentIndex: 0,
+            isSeller: true,
+            midnight: true,
+          ),
+          body: SafeArea(
+            bottom: false,
+            child: RefreshIndicator(
+              color: MT.champagne,
+              backgroundColor: MT.elevated,
+              onRefresh: _refresh,
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: SellerHomeHeader(
+                      firstName: firstName,
+                      avatar: BuyerAvatar(
+                        file: userProvider.profileImageFile,
+                        url: userProvider.photoUrl,
+                        name: userProvider.name,
+                      ),
+                      unreadCount: unread,
+                      onSmartMatches: () => _push(const SmartMatchesScreen()),
+                      onNotifications: () =>
+                          _push(const NotificationsScreen()),
+                      modeToggle: userProvider.role == 'Both'
+                          ? const _ModeToggle(isBuyerMode: false)
+                          : null,
+                    ),
+                  ),
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: PinnedBox(
+                      extent: 6 + fieldH + 12,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 12),
+                        child: BuyerSearchBar(
+                          controller: _searchCtrl,
+                          height: fieldH,
+                          filterCount: _filterCount,
+                          onChanged: _onSearchChanged,
+                          onClear: _clearSearchText,
+                          onFilter: () => _showFilters(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: SellerPeopleResults(controller: _userSearch),
+                  ),
+                  SliverToBoxAdapter(
+                    child: BuyerCategoryChips(
+                      selected: _selectedCategory,
+                      selectedSub: _selectedSubCategory,
+                      onSelect: (c) => setState(() {
+                        _selectedCategory = c;
+                        _selectedSubCategory = null;
+                      }),
+                      onSelectSub: (s) => setState(() {
+                        _selectedSubCategory =
+                            _selectedSubCategory == s ? null : s;
+                      }),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: SellerFeedHeader(
+                      count: (isLoading || showError) ? null : tasks.length,
+                      refreshing: homeProvider.isLoadingTasks && !isLoading,
+                      showClear: hasFilters,
+                      onClear: _clearAll,
+                    ),
+                  ),
+                  if (hasError && tasks.isNotEmpty)
+                    const SliverToBoxAdapter(child: BuyerStaleBanner()),
+                  ..._feedSlivers(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) => const NotificationsScreen(),
-                    ),
-                  );
-                },
-                icon: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    const Icon(Icons.notifications_none),
-                    if (unreadCount > 0)
-                      Positioned(
-                        right: -6,
-                        top: -4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 4, vertical: 1),
-                          constraints: const BoxConstraints(
-                            minWidth: 16,
-                            minHeight: 16,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.red,
-                            shape: unreadCount > 9
-                                ? BoxShape.rectangle
-                                : BoxShape.circle,
-                            borderRadius: unreadCount > 9
-                                ? BorderRadius.circular(8)
-                                : null,
-                            border: Border.all(
-                              color: Theme.of(context).scaffoldBackgroundColor,
-                              width: 1.5,
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            unreadCount > 9 ? '9+' : '$unreadCount',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
-
-          if (canSwitchToBuyer)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: _ModeToggle(isBuyerMode: false),
+                    tasks: tasks,
+                    isLoading: isLoading,
+                    showError: showError,
+                    hasSearch: hasSearch,
+                    hasFilterOptions: hasFilterOptions,
+                    hPad: hPad,
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 32)),
+                ],
+              ),
             ),
-        ],
-      ),
-      bottomNavigationBar: const ArahBottomNavBar(
-        currentIndex: 0,
-        isSeller: true,
-      ),
-      body: SafeArea(
-        child: Container(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Search bar
-              Container(
-                color: Theme.of(context).cardColor,
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (value) {
-                    setState(() {
-                      _searchQuery = value;
-                    });
-                    final up = context.read<UserProvider>();
-                    _userSearch.onQueryChanged(
-                      value,
-                      excludeIds: {up.uid, ...up.blockedUserIds},
-                    );
-                  },
-
-                  decoration: InputDecoration(
-                    hintText: "Search users or tasks...",
-                    hintStyle: TextStyle(
-                      color: Theme.of(context).hintColor,
-                      fontSize: 14,
-                    ),
-                    prefixIcon: Icon(
-                      Icons.search,
-                      color: Theme.of(context).hintColor,
-                    ),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(
-                              Icons.clear,
-                              color: Theme.of(context).hintColor,
-                            ),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              _userSearch.clear();
-                              setState(() {
-                                _searchQuery = '';
-                              });
-                            },
-                          )
-                        : null,
-                    filled: true,
-                    fillColor: Theme.of(context).inputDecorationTheme.fillColor,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-              ),
-
-              UserSearchResults(controller: _userSearch),
-
-              // Category filter
-              Container(
-                color: Theme.of(context).cardColor,
-                padding: const EdgeInsets.only(bottom: 12),
-                height: 44,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  children: [
-                    _buildBudgetChip(context),
-
-                    ...[
-                      'All',
-                      'Design',
-                      'Development',
-                      'Writing',
-                      'Video',
-                      'Marketing',
-                    ].map((cat) => _buildCategoryChip(context, cat)),
-                  ],
-                ),
-              ),
-              if (_selectedCategory != 'All' &&
-                  subCategoriesFor(_selectedCategory).isNotEmpty)
-                Container(
-                  color: Theme.of(context).cardColor,
-                  padding: const EdgeInsets.only(bottom: 12.0),
-                  height: 40,
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    children: subCategoriesFor(_selectedCategory)
-                        .map((sub) => _buildSubCategoryChip(context, sub))
-                        .toList(),
-                  ),
-                ),
-              // Task count info bar
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                child: Row(
-                  children: [
-                    Text(
-                      '${tasks.length} task${tasks.length == 1 ? '' : 's'} available',
-                      style: TextStyle(
-                        color: Theme.of(context).textTheme.bodySmall?.color,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (homeProvider.isLoadingTasks)
-                      SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              // Task list
-              Expanded(
-                child: homeProvider.isLoadingTasks && tasks.isEmpty
-                    ? Center(
-                        child: CircularProgressIndicator(
-                          color: theme.colorScheme.primary,
-                        ),
-                      )
-                    : homeProvider.hasLoadError && tasks.isEmpty
-                    ? LoadErrorView(
-                        onRetry: () => context
-                            .read<HomeProvider>()
-                            .subscribeToOpenTasks(
-                                excludeUserId: context.read<UserProvider>().uid),
-                      )
-                    : tasks.isEmpty
-                    ? _buildEmptyState(context)
-                    : RefreshIndicator(
-                        color: theme.colorScheme.primary,
-                        onRefresh: () async {
-                          final uid = context.read<UserProvider>().uid;
-                          context.read<HomeProvider>().subscribeToOpenTasks(
-                            excludeUserId: uid,
-                          );
-                        },
-                        child: ListView.builder(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          itemCount: tasks.length,
-                          itemBuilder: (context, index) {
-                            return _buildSellerCard(context, tasks[index]);
-                          },
-                        ),
-                      ),
-              ),
-            ],
           ),
         ),
       ),
     );
+  }
+
+  List<Widget> _feedSlivers(
+    BuildContext context, {
+    required List<TaskModel> tasks,
+    required bool isLoading,
+    required bool showError,
+    required bool hasSearch,
+    required bool hasFilterOptions,
+    required double hPad,
+  }) {
+    if (isLoading) {
+      return const [SliverToBoxAdapter(child: BuyerSkeletonList())];
+    }
+    if (showError) {
+      return [
+        SliverToBoxAdapter(
+          child: BuyerErrorState(
+            onRetry: () => context
+                .read<HomeProvider>()
+                .subscribeToOpenTasks(
+                    excludeUserId: context.read<UserProvider>().uid),
+          ),
+        ),
+      ];
+    }
+    if (tasks.isEmpty) {
+      return [SliverToBoxAdapter(child: _buildEmptyState(context))];
+    }
+    return [
+      SliverPadding(
+        padding: EdgeInsets.symmetric(horizontal: hPad),
+        sliver: SliverList(
+          delegate: SliverChildBuilderDelegate(
+            (context, index) => _buildSellerCard(context, tasks[index]),
+            childCount: tasks.length,
+            findChildIndexCallback: (key) {
+              if (key is ValueKey<String>) {
+                final i = tasks.indexWhere((t) => t.id == key.value);
+                return i < 0 ? null : i;
+              }
+              return null;
+            },
+          ),
+        ),
+      ),
+    ];
+  }
+
+  void _clearSearchText() {
+    _searchCtrl.clear();
+    _userSearch.clear();
+    setState(() => _searchQuery = '');
+  }
+
+  void _clearAll() {
+    _clearSearchText();
+    setState(() {
+      _selectedCategory = 'All';
+      _selectedSubCategory = null;
+      _clearFilterSheetOptions();
+    });
   }
 
   int get _filterCount =>
@@ -396,341 +303,30 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
     );
   }
 
-  Widget _buildBudgetChip(BuildContext context) {
-    final theme = Theme.of(context);
-    final active = _filterCount > 0;
-    final fg = active
-        ? AppTheme.colorsOf(context).chipSelectedText
-        : theme.textTheme.bodyMedium?.color;
-    return GestureDetector(
-      onTap: () => _showFilters(context),
-      child: Container(
-        margin: const EdgeInsets.only(right: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 18),
-        decoration: BoxDecoration(
-          color: active
-              ? AppTheme.colorsOf(context).chipSelectedBackground
-              : theme.inputDecorationTheme.fillColor,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        alignment: Alignment.center,
-        child: Row(
-          children: [
-            Icon(Icons.filter_alt_outlined, size: 16, color: fg),
-            const SizedBox(width: 6),
-            Text(
-              active ? "Filters ($_filterCount)" : "Filters",
-              style: TextStyle(color: fg, fontWeight: FontWeight.w500),
-            ),
-            if (active) ...[
-              const SizedBox(width: 4),
-              GestureDetector(
-                onTap: () => setState(() {
-                  _minBudget = null;
-                  _maxBudget = null;
-                  _selectedSkill = null;
-                }),
-                child: Icon(Icons.close, size: 14, color: fg),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSubCategoryChip(BuildContext context, String title) {
-    final isActive = _selectedSubCategory == title;
-    final theme = Theme.of(context);
-
-    return GestureDetector(
-      onTap: () {
-        setState(() {
-          _selectedSubCategory = isActive ? null : title;
-        });
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        margin: const EdgeInsets.only(right: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: isActive
-              ? const Color.fromARGB(255, 18, 30, 44)
-              : theme.inputDecorationTheme.fillColor,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          title,
-          style: TextStyle(
-            color: isActive ? Colors.white : theme.textTheme.bodyMedium?.color,
-            fontWeight: FontWeight.w500,
-            fontSize: 12,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCategoryChip(BuildContext context, String cat) {
-    final isActive = _selectedCategory == cat;
-    return GestureDetector(
-      onTap: () {
-        setState(() {
-          _selectedCategory = cat;
-          _selectedSubCategory = null;
-        });
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        margin: const EdgeInsets.only(right: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 18),
-        decoration: BoxDecoration(
-          color: isActive
-              ? AppTheme.colorsOf(context).chipSelectedBackground
-              : Theme.of(context).inputDecorationTheme.fillColor,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          cat,
-          style: TextStyle(
-            color: isActive
-                ? AppTheme.colorsOf(context).chipSelectedText
-                : Theme.of(context).textTheme.bodyMedium?.color,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-      ),
-    );
+  void _clearFilterSheetOptions() {
+    _minBudget = null;
+    _maxBudget = null;
+    _selectedSkill = null;
   }
 
   Widget _buildSellerCard(BuildContext context, TaskModel task) {
-    final theme = Theme.of(context);
-    return GestureDetector(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => TaskDetailScreen(task: task, isSeller: true),
-          ),
-        );
-      },
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 16),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Theme.of(context).dividerColor, width: 1),
-          boxShadow: [
-            BoxShadow(
-              color: AppTheme.colorsOf(context).shadow,
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).inputDecorationTheme.fillColor,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          task.category,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Theme.of(
-                              context,
-                            ).textTheme.bodyMedium?.color,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        task.title,
-                        style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                          height: 1.3,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      task.price,
-                      style: TextStyle(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                      ),
-                    ),
-                    Text(
-                      task.budgetType,
-                      style: TextStyle(
-                        color: Theme.of(context).textTheme.bodySmall?.color,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            if (task.description.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                task.description,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyMedium?.color,
-                  fontSize: 13,
-                  height: 1.4,
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            if (task.tags.isNotEmpty)
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: task.tags.map((tag) => _buildTag(tag)).toList(),
-              ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Icon(
-                  Icons.person_outline,
-                  size: 14,
-
-                  color: Theme.of(context).iconTheme.color,
-                ),
-
-                const SizedBox(width: 4),
-                Text(
-                  task.buyerName.isNotEmpty ? task.buyerName : 'Anonymous',
-                  style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyMedium?.color,
-                    fontSize: 12,
-                  ),
-                ),
-                const Spacer(),
-                Icon(
-                  Icons.access_time,
-                  size: 14,
-
-                  color: Theme.of(context).iconTheme.color,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  task.postedTime.isNotEmpty ? task.postedTime : 'Open',
-                  style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyMedium?.color,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-            if (task.orderTakerNames.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: AppTheme.colorsOf(context).successBackground,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: AppTheme.colorsOf(context).success.withOpacity(0.4),
-                  ),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.people_alt_outlined,
-                      size: 16,
-                      color: AppTheme.colorsOf(context).success,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Order Takers',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: AppTheme.colorsOf(context).success,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            task.orderTakerNames.join(', '),
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: Theme.of(
-                                context,
-                              ).textTheme.bodyMedium?.color,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              height: 44,
-              child: ElevatedButton.icon(
-                onPressed: () => _messageToBid(context, task),
-                icon: const Icon(Icons.chat_bubble_outline, size: 16),
-                label: const Text(
-                  "Message to Bid",
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: theme.colorScheme.primary,
-                  foregroundColor: theme.colorScheme.onPrimary,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  elevation: 0,
-                ),
-              ),
-            ),
-          ],
-        ),
+    final bidding = _biddingTaskId == task.id;
+    return ArahTaskCard(
+      key: ValueKey(task.id),
+      task: task,
+      sellerView: true,
+      onTap: () => _push(TaskDetailScreen(task: task, isSeller: true)),
+      footer: SellerBidButton(
+        loading: bidding,
+        onPressed: () async {
+          if (_biddingTaskId != null) return; // one chat opening at a time
+          setState(() => _biddingTaskId = task.id);
+          try {
+            await _messageToBid(context, task);
+          } finally {
+            if (mounted) setState(() => _biddingTaskId = null);
+          }
+        },
       ),
     );
   }
@@ -789,85 +385,45 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
     }
   }
 
-  Widget _buildTag(String text) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: AppTheme.colorsOf(context).chipSelectedBackground,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: AppTheme.colorsOf(context).border,
-        ),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11,
-          color: AppTheme.colorsOf(context)
-              .chipSelectedText
-              .withOpacity(0.7),
-        ),
-      ),
-    );
-  }
-
   Widget _buildEmptyState(BuildContext context) {
-    final theme = Theme.of(context);
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 80,
-            height: 80,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary.withOpacity(0.06),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Icons.work_outline,
-              size: 36,
-              color: theme.colorScheme.primary.withOpacity(0.4),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'No tasks available',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'New tasks will appear here.\nPull down to refresh.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 14,
-              color: AppTheme.colorsOf(context).secondaryText,
-              height: 1.5,
-            ),
-          ),
-        ],
-      ),
+    final hasSearch = _searchQuery.trim().isNotEmpty;
+    final hasFilters = _selectedCategory != 'All' || _filterCount > 0;
+    if (hasSearch || hasFilters) {
+      // The list is empty because of what the user searched / filtered.
+      return ArahNoResultsState(
+        hasSearch: hasSearch,
+        hasFilters: hasFilters,
+        onBroadenSearch: _clearSearchText,
+        onClearFilters: () => setState(() {
+          _selectedCategory = 'All';
+          _selectedSubCategory = null;
+          _clearFilterSheetOptions();
+        }),
+        onExploreAll: _clearAll,
+      );
+    }
+    return const ArahStateView(
+      icon: ArahSymbol(size: 52, color: MT.elevated),
+      title: 'No tasks available',
+      message: 'New tasks will appear here.\nPull down to refresh.',
     );
   }
 }
 
-/// Reuse the _ModeToggle from home_screen.dart
+/// Mode toggle for "Both" role users. Same behaviour as before; only the
+/// look changed (matches the Buyer Home toggle).
 class _ModeToggle extends StatelessWidget {
   final bool isBuyerMode;
   const _ModeToggle({required this.isBuyerMode});
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: theme.inputDecorationTheme.fillColor,
+        color: MT.card,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: MT.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -932,24 +488,28 @@ class _ModeToggle extends StatelessWidget {
     bool isActive,
     VoidCallback onTap,
   ) {
-    final theme = Theme.of(context);
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        decoration: BoxDecoration(
-          color: isActive ? theme.colorScheme.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isActive
-                ? theme.colorScheme.onPrimary
-                : Theme.of(context).textTheme.bodyMedium?.color,
-            fontWeight: FontWeight.bold,
-            fontSize: 12,
+    return Semantics(
+      button: true,
+      selected: isActive,
+      label: '$label mode',
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+          decoration: BoxDecoration(
+            color: isActive ? MT.champagne : Colors.transparent,
+            borderRadius: BorderRadius.circular(17),
+          ),
+          child: Text(
+            label,
+            style: MT.label.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: isActive ? MT.bg : MT.textSecondary,
+            ),
           ),
         ),
       ),

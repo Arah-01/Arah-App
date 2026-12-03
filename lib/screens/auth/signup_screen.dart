@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:country_picker/country_picker.dart';
 import '../../app/brand/arah_logo.dart';
 import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_motion.dart';
 import '../../app/widgets/brand/arah_ui.dart';
 import '../../services/auth_service.dart';
 import '../../provider/user_provider.dart';
@@ -25,8 +26,7 @@ class _SignupScreenState extends State<SignupScreen> {
 
   final _authService = FirebaseAuthService();
 
-  bool _obscure = true;
-  bool _obscureConfirm = true;
+
   bool _isLoading = false;
   String? _errorMessage;
 
@@ -44,7 +44,12 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   Future<void> _signUp() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!_formKey.currentState!.validate()) {
+      // The button is pinned below the form, so bring the first problem
+      // field into view.
+      arahScrollToFirstError(_formKey.currentContext!);
+      return;
+    }
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -167,7 +172,10 @@ class _SignupScreenState extends State<SignupScreen> {
   @override
   Widget build(BuildContext context) {
     return ArahScaffold(
-      body: SingleChildScrollView(
+      body: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(
             MT.pageHPadding, 8, MT.pageHPadding, 24),
@@ -231,6 +239,8 @@ class _SignupScreenState extends State<SignupScreen> {
                     label: 'Password',
                     hint: 'Create a password',
                     textInputAction: TextInputAction.next,
+                    // Keep the requirement rows under the field visible.
+                    scrollPadding: const EdgeInsets.fromLTRB(20, 20, 20, 160),
                     onChanged: (val) {
                       setState(
                         () => _passwordStrength = PasswordStrength.evaluate(val),
@@ -262,16 +272,6 @@ class _SignupScreenState extends State<SignupScreen> {
                     validator: (v) =>
                         Validators.confirmPassword(v, _passCtrl.text),
                   ),
-                  if (_errorMessage != null) ...[
-                    const SizedBox(height: 16),
-                    ArahErrorBanner(message: _errorMessage!),
-                  ],
-                  const SizedBox(height: 24),
-                  ArahPrimaryButton(
-                    label: 'Create account',
-                    loading: _isLoading,
-                    onPressed: _isLoading ? null : _signUp,
-                  ),
                 ],
               ),
             ),
@@ -288,6 +288,35 @@ class _SignupScreenState extends State<SignupScreen> {
             ),
           ],
         ),
+            ),
+          ),
+          // Pinned above the keyboard, so the action (and any error from the
+          // last attempt) never hides behind it.
+          ArahStickyActionBar(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AnimatedSize(
+                  duration: arahDuration(context, 200),
+                  curve: Curves.easeOut,
+                  alignment: Alignment.topCenter,
+                  child: _errorMessage == null
+                      ? const SizedBox(width: double.infinity)
+                      : Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: ArahErrorBanner(message: _errorMessage!),
+                        ),
+                ),
+                ArahPrimaryButton(
+                  label: 'Create account',
+                  loading: _isLoading,
+                  onPressed: _isLoading ? null : _signUp,
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

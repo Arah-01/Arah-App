@@ -1,7 +1,7 @@
-import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/user_model.dart';
 import 'firestore_service.dart';
+import 'package:flutter/foundation.dart';
 
 class SmartMatchingService {
   final FirebaseFirestore _db;
@@ -10,8 +10,8 @@ class SmartMatchingService {
   SmartMatchingService({
     FirebaseFirestore? firestore,
     FirestoreService? firestoreService,
-  })  : _db = firestore ?? FirebaseFirestore.instance,
-        _firestoreService = firestoreService ?? FirestoreService();
+  }) : _db = firestore ?? FirebaseFirestore.instance,
+       _firestoreService = firestoreService ?? FirestoreService();
 
   /// Record a completed task for a seller, update trust score,
   /// and check if they qualify for long-term promotion.
@@ -34,15 +34,17 @@ class SmartMatchingService {
           ((data['completedshortTermTasks'] ?? 0) as num).toInt() + 1;
 
       // Update unique buyer IDs
-      final List<String> uniqueBuyerIds =
-          List<String>.from(data['uniqueBuyerIds'] ?? []);
+      final List<String> uniqueBuyerIds = List<String>.from(
+        data['uniqueBuyerIds'] ?? [],
+      );
       if (!uniqueBuyerIds.contains(buyerId)) {
         uniqueBuyerIds.add(buyerId);
       }
 
       // Update positive review buyer IDs & count
-      final List<String> positiveReviewBuyerIds =
-          List<String>.from(data['positiveReviewbuyerids'] ?? []);
+      final List<String> positiveReviewBuyerIds = List<String>.from(
+        data['positiveReviewbuyerids'] ?? [],
+      );
       if (isPositiveReview && !positiveReviewBuyerIds.contains(buyerId)) {
         positiveReviewBuyerIds.add(buyerId);
       }
@@ -56,12 +58,12 @@ class SmartMatchingService {
         trustScore = (trustScore - 5).clamp(0, 100);
       }
 
-      final String category =
-          (data['sellerCategory'] ?? 'short_term').toString();
+      final String category = (data['sellerCategory'] ?? 'short_term')
+          .toString();
       bool isLongtermEligible = (data['isLongtermEligible'] ?? false) as bool;
-      String verificationStatus =
-          (data['verificationStatus'] ?? 'Not Verified').toString();
-
+      String verificationStatus = (data['verificationStatus'] ?? 'not_verified')
+          .toString()
+          .toLowerCase();
       // Pause check for long-term / approved sellers if trust score drops below 70
       bool isLongTermPaused = (data['isLongTermPaused'] ?? false) as bool;
       if (category == 'long_term' || verificationStatus == 'approved') {
@@ -87,27 +89,26 @@ class SmartMatchingService {
         'isLongtermEligible': isLongtermEligible,
         'verificationStatus': verificationStatus,
         'isLongTermPaused': isLongTermPaused,
-        'positiveReviewbuyerids': positiveReviewBuyerIds,
+        'positiveReviewBuyerIds': positiveReviewBuyerIds,
       });
     });
   }
 
   /// Smart Matching with Category Separation, Skill + Trust + Experience Weightage,
   /// and Balanced/Alternate Exposure for similarly matched profiles.
+
   Future<List<UserModel>> getSmartMatchedSellers({
-    required String buyerCategory, // 'short_term' or 'long_term'
+    required String buyerCategory,
     required List<String> requiredSkills,
     String? buyerId,
   }) async {
     try {
-      // 1. Base query: active, available, and matching seller category
-      Query query = _db
+      Query<Map<String, dynamic>> query = _db
           .collection('users')
           .where('accountStatus', isEqualTo: 'active')
           .where('isAvailable', isEqualTo: true)
           .where('sellerCategory', isEqualTo: buyerCategory);
 
-      // 2. Strict verification and pause check for long-term opportunities
       if (buyerCategory == 'long_term') {
         query = query
             .where('verificationStatus', isEqualTo: 'approved')
@@ -115,74 +116,76 @@ class SmartMatchingService {
       }
 
       final snapshot = await query.get();
-      final List> rawDocs = snapshot.docs
-          .map((doc) => {
-                'id': doc.id,
-                'raw': doc.data() as Map<String, dynamic>,
-                'model':
-                    UserModel.fromMap(doc.data() as Map<String, dynamic>, doc.id),
-              })
+
+      final List<Map<String, dynamic>> rawDocs = snapshot.docs
+          .map(
+            (doc) => <String, dynamic>{
+              'id': doc.id,
+              'raw': doc.data(),
+              'model': UserModel.fromMap(doc.data(), doc.id),
+            },
+          )
           .toList();
 
-      // Exclude self if buyerId is passed
       final filteredDocs = buyerId != null && buyerId.isNotEmpty
           ? rawDocs.where((item) => item['id'] != buyerId).toList()
           : rawDocs;
 
-      // 3. Scoring: Skills (50%) + Trust Score (30%) + Completed Work/Experience (20%)
-      final List> scoredSellers = [];
+      final List<Map<String, dynamic>> scoredSellers = [];
 
       for (final item in filteredDocs) {
         final UserModel seller = item['model'] as UserModel;
         final Map<String, dynamic> raw = item['raw'] as Map<String, dynamic>;
 
         final int matchedSkillsCount = seller.skills
-            .where((skill) =>
-                requiredSkills.any((req) => req.toLowerCase() == skill.toLowerCase()))
+            .where(
+              (skill) => requiredSkills.any(
+                (req) => req.trim().toLowerCase() == skill.trim().toLowerCase(),
+              ),
+            )
             .length;
 
         if (requiredSkills.isNotEmpty && matchedSkillsCount == 0) {
           continue;
         }
 
-        // Skill relevance score (up to 50 points)
         final double skillScore = requiredSkills.isNotEmpty
             ? (matchedSkillsCount / requiredSkills.length) * 50.0
             : 50.0;
 
-        // Trust score weight (up to 30 points)
         final int trustScore = ((raw['trustScore'] ?? seller.trustScore) as num)
             .toInt()
-            .clamp(0, 100);
+            .clamp(0, 100)
+            .toInt();
+
         final double trustWeight = (trustScore / 100.0) * 30.0;
 
-        // Completed work / experience weight (up to 20 points; saturates around 15 tasks)
-        final int completedTasks = ((raw['completedshortTermTasks'] ??
-                    raw['completedTasksCount'] ??
-                    0) as num)
-            .toInt();
+        final int completedTasks =
+            ((raw['completedshortTermTasks'] ??
+                        raw['tasksCompleted'] ??
+                        raw['completedTasksCount'] ??
+                        0)
+                    as num)
+                .toInt();
+
         final double experienceWeight =
-            ((completedTasks.clamp(0, 15)) / 15.0) * 20.0;
+            (completedTasks.clamp(0, 15).toDouble() / 15.0) * 20.0;
 
         final double finalScore = skillScore + trustWeight + experienceWeight;
 
-        scoredSellers.add({
-          'seller': seller,
-          'score': finalScore,
-        });
+        scoredSellers.add({'seller': seller, 'score': finalScore});
       }
 
-      // 4. Sort descending by composite score
       scoredSellers.sort(
         (a, b) => (b['score'] as double).compareTo(a['score'] as double),
       );
 
-      // 5. Balanced / Alternate Exposure within closely matched score bands (<= 6 points diff)
       const double scoreBandTolerance = 6.0;
       final List<UserModel> finalMatchedList = [];
       final int rotationSeed = DateTime.now().hour + DateTime.now().day;
 
       int i = 0;
+
       while (i < scoredSellers.length) {
         final double anchorScore = scoredSellers[i]['score'] as double;
         final List<UserModel> bandGroup = [];
@@ -207,8 +210,10 @@ class SmartMatchingService {
       }
 
       return finalMatchedList;
-    } catch (_) {
-      return [];
+    } catch (e, stackTrace) {
+      debugPrint('getSmartMatchedSellers error: $e');
+      debugPrintStack(stackTrace: stackTrace);
+      rethrow;
     }
   }
 
@@ -217,8 +222,9 @@ class SmartMatchingService {
     required String buyerId,
     required String orderId,
   }) async {
-    final Timestamp suspendedUntil =
-        Timestamp.fromDate(DateTime.now().add(const Duration(days: 60)));
+    final Timestamp suspendedUntil = Timestamp.fromDate(
+      DateTime.now().add(const Duration(days: 60)),
+    );
 
     await _db.collection('users').doc(buyerId).update({
       'accountStatus': 'suspended',
@@ -247,8 +253,9 @@ class SmartMatchingService {
     required String sellerId,
     String orderId = '',
   }) async {
-    final Timestamp suspendedUntil =
-        Timestamp.fromDate(DateTime.now().add(const Duration(days: 60)));
+    final Timestamp suspendedUntil = Timestamp.fromDate(
+      DateTime.now().add(const Duration(days: 60)),
+    );
 
     final batch = _db.batch();
 

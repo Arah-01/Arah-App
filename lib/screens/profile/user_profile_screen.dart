@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,23 +16,22 @@ import 'edit_profile_screen.dart';
 import 'profile_image_viewer.dart';
 import 'settings_screen.dart';
 
-/// ARAH Profile screen — Midnight Teal redesign.
+/// ARAH Profile screen — Midnight Teal, editorial layout.
 ///
-/// UI only. Every value comes from the existing [UserProvider] /
-/// [OrderProvider] / the user's `ratings` subcollection, and a section is
-/// rendered only when it has something real to show:
+/// Every value comes from the existing [UserProvider] / [OrderProvider], and
+/// a section is rendered only when it has something real to show. The cover
+/// photo is chosen by the user ([UserProvider.pickAndUploadCover]).
 ///
-///   1. Header   — avatar, name, @username, role, age · country, Edit Profile
-///   2. About    — bio
-///   3. Details  — college, experience level
-///   4. Skills
-///   5. Overview — completed / active orders, rating, trust score,
-///                 response rate, avg. completion time (system-generated)
-///   6. Links    — portfolio, GitHub, LinkedIn
-///   7. Reviews
+///   1. Header      — user-chosen cover, round avatar, name, @username,
+///                    role · age · country
+///   2. Stats band  — completed, active orders, rating
+///   3. Completion  — only while the profile is incomplete
+///   4. About, Details, Skills
+///   5. Performance — trust score, response rate, avg. completion
+///   6. Links       — portfolio, GitHub, LinkedIn
 ///
-/// Settings stays in the top bar. Editing, photo upload, image viewer and
-/// bottom-nav routing are the existing flows, unchanged.
+/// Editing, profile-photo upload, image viewer and bottom-nav routing are the
+/// existing flows, unchanged.
 class UserProfileScreen extends StatefulWidget {
   final bool isSeller;
   const UserProfileScreen({super.key, this.isSeller = false});
@@ -43,28 +41,8 @@ class UserProfileScreen extends StatefulWidget {
 }
 
 class _UserProfileScreenState extends State<UserProfileScreen> {
-  static const int _reviewPreviewCount = 3;
   static const double _hPad = 24;
-
-  bool _showAllReviews = false;
-
-  // Cached so rebuilds (provider updates) don't open a new Firestore
-  // listener every time.
-  String? _streamUid;
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _ratingsStream;
-
-  Stream<QuerySnapshot<Map<String, dynamic>>> _ratingsFor(String uid) {
-    if (_ratingsStream == null || _streamUid != uid) {
-      _streamUid = uid;
-      _ratingsStream = FirebaseFirestore.instance
-          .collection('users')
-          .doc(uid)
-          .collection('ratings')
-          .orderBy('createdAt', descending: true)
-          .snapshots();
-    }
-    return _ratingsStream!;
-  }
+  static const double _maxWidth = 640;
 
   @override
   void initState() {
@@ -99,8 +77,28 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     );
   }
 
-  void _showPickerOptions(BuildContext context) {
+  void _showPickerOptions(BuildContext context, {bool cover = false}) {
     final userProvider = context.read<UserProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    Future<void> pick(ImageSource source) async {
+      if (!cover) {
+        userProvider.pickAndUploadImage(source);
+        return;
+      }
+      final ok = await userProvider.pickAndUploadCover(source);
+      if (!ok) {
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: MT.elevated,
+            behavior: SnackBarBehavior.floating,
+            content: Text('Could not update your cover photo',
+                style: MT.body.copyWith(color: MT.text, fontSize: 14)),
+          ),
+        );
+      }
+    }
+
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: MT.card,
@@ -115,12 +113,20 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (cover)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('Cover photo', style: MT.title),
+                    ),
+                  ),
                 _SheetTile(
                   icon: Icons.photo_library_outlined,
                   label: 'Photo gallery',
                   onTap: () {
                     Navigator.of(sheetContext).pop();
-                    userProvider.pickAndUploadImage(ImageSource.gallery);
+                    pick(ImageSource.gallery);
                   },
                 ),
                 _SheetTile(
@@ -128,7 +134,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                   label: 'Camera',
                   onTap: () {
                     Navigator.of(sheetContext).pop();
-                    userProvider.pickAndUploadImage(ImageSource.camera);
+                    pick(ImageSource.camera);
                   },
                 ),
               ],
@@ -202,16 +208,6 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     return s;
   }
 
-  String _formatDate(dynamic ts) {
-    if (ts is! Timestamp) return '';
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
-    final d = ts.toDate();
-    return '${months[d.month - 1]} ${d.day}, ${d.year}';
-  }
-
   // ─── Build ─────────────────────────────────────────────────────────────
 
   @override
@@ -253,11 +249,11 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
             Icons.business_center_outlined, 'LinkedIn', p.linkedinUrl.trim()),
     ];
 
-    final stats = <_StatData>[
+    final headline = <_StatData>[
       _StatData(value: '${p.tasksCompleted}', label: 'Completed'),
       _StatData(
         value: '$activeOrders',
-        label: 'Active orders',
+        label: 'Active',
         onTap: () => _goToOrders(context),
       ),
       if (p.ratingCount > 0)
@@ -266,39 +262,36 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
           label: p.ratingCount == 1 ? '1 rating' : '${p.ratingCount} ratings',
           star: true,
         ),
-      if (p.trustScore > 0)
-        _StatData(value: '${p.trustScore}', label: 'Trust score'),
-      if (p.responseRate != null)
-        _StatData(
-            value: _formatResponseRate(p.responseRate!),
-            label: 'Response rate'),
-      if (p.avgCompletionTimeMinutes != null)
-        _StatData(
-            value: _formatCompletionTime(p.avgCompletionTimeMinutes!),
-            label: 'Avg. completion'),
     ];
 
-    final missing = p.missingProfileFields;
-    final showCompletion = p.profileCompletion < 1.0;
+    final performance = <_LedgerData>[
+      if (p.trustScore > 0) _LedgerData('Trust score', '${p.trustScore}'),
+      if (p.responseRate != null)
+        _LedgerData('Response rate', _formatResponseRate(p.responseRate!)),
+      if (p.avgCompletionTimeMinutes != null)
+        _LedgerData('Avg. completion',
+            _formatCompletionTime(p.avgCompletionTimeMinutes!)),
+    ];
 
     final sections = <Widget>[
+      _StatsBand(items: headline),
+      if (p.profileCompletion < 1.0)
+        _CompletionRow(
+          progress: p.profileCompletion,
+          missing: p.missingProfileFields,
+          onTap: () => _goToEditProfile(context),
+        ),
       if (bio.isNotEmpty)
         _Section(
           title: 'About',
-          child: Text(bio, style: MT.body.copyWith(height: 1.6)),
+          child: Text(bio, style: MT.body.copyWith(height: 1.65)),
         ),
       if (college.isNotEmpty || experience.isNotEmpty)
         _Section(
           title: 'Details',
-          child: _GroupCard(children: [
-            if (college.isNotEmpty)
-              _InfoRow(
-                  icon: Icons.school_outlined, label: 'College', value: college),
-            if (experience.isNotEmpty)
-              _InfoRow(
-                  icon: Icons.trending_up_rounded,
-                  label: 'Experience',
-                  value: experience),
+          child: _Ledger(rows: [
+            if (college.isNotEmpty) _LedgerData('College', college),
+            if (experience.isNotEmpty) _LedgerData('Experience', experience),
           ]),
         ),
       if (skills.isNotEmpty)
@@ -310,103 +303,69 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
             children: [for (final s in skills) _SkillChip(label: s)],
           ),
         ),
-      _Section(
-        title: 'Overview',
-        trailing: p.isLoadingStats
-            ? const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : null,
-        child: _StatsCard(items: stats),
-      ),
-      if (showCompletion)
-        _CompletionRow(
-          progress: p.profileCompletion,
-          missing: missing,
-          onTap: () => _goToEditProfile(context),
+      if (performance.isNotEmpty)
+        _Section(
+          title: 'Performance',
+          child: _Ledger(rows: performance),
         ),
       if (links.isNotEmpty)
         _Section(
           title: 'Links',
-          child: _GroupCard(children: [
-            for (final l in links)
-              _LinkRow(
-                data: l,
-                display: _prettyUrl(l.url),
-                onTap: () => _openLink(l.url),
-              ),
-          ]),
+          child: _LinkList(
+            links: links,
+            display: _prettyUrl,
+            onOpen: _openLink,
+          ),
         ),
-      if (p.uid.isNotEmpty) _buildReviews(p.uid),
     ];
 
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: RadialGradient(
-          center: Alignment(0, -1.1),
-          radius: 1.0,
-          colors: [Color(0xFF0F3A3D), MT.bg],
+          center: Alignment(0, -0.8),
+          radius: 1.1,
+          colors: [MT.bgGlow, MT.bg],
         ),
       ),
       child: SafeArea(
-        bottom: false,
-        child: RefreshIndicator(
-          color: MT.champagne,
-          backgroundColor: MT.elevated,
-          onRefresh: () => context.read<UserProvider>().loadStats(),
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: 1),
-              duration: arahDuration(context, 320),
-              curve: Curves.easeOut,
-              builder: (context, v, child) => Opacity(
-                opacity: v,
-                child: Transform.translate(
-                    offset: Offset(0, (1 - v) * 8), child: child),
-              ),
+      top: false,
+      bottom: false,
+      child: RefreshIndicator(
+        color: MT.champagne,
+        backgroundColor: MT.elevated,
+        onRefresh: () => context.read<UserProvider>().loadStats(),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: _maxWidth),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildTopBar(context),
-                  _buildHeader(context, p),
-                  for (final s in sections)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(_hPad, 28, _hPad, 0),
-                      child: s,
+                  _Reveal(index: 0, child: _buildIdentity(context, p)),
+                  for (var i = 0; i < sections.length; i++)
+                    _Reveal(
+                      index: i + 1,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                            _hPad, i == 0 ? 28 : 32, _hPad, 0),
+                        child: sections[i],
+                      ),
                     ),
-                  const SizedBox(height: 40),
+                  const SizedBox(height: 48),
                 ],
               ),
             ),
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildTopBar(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(_hPad, 8, 12, 0),
-      child: Row(
-        children: [
-          Expanded(child: Text('Profile', style: MT.title)),
-          IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(CupertinoIcons.gear_alt,
-                color: MT.textSecondary, size: 22),
-            onPressed: () => _goToSettings(context),
-          ),
-        ],
       ),
     );
   }
 
-  // ─── Header ────────────────────────────────────────────────────────────
+  // ─── Header: user-chosen cover, round portrait straddling its edge ─────
 
-  Widget _buildHeader(BuildContext context, UserProvider p) {
+  Widget _buildIdentity(BuildContext context, UserProvider p) {
     final name = p.name.trim();
     final username = p.username.trim();
     final displayName =
@@ -414,14 +373,96 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     final age = p.age;
     final country = p.country.trim();
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(_hPad, 16, _hPad, 0),
-      child: Column(
-        children: [
-          _buildAvatar(context, p, displayName),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisSize: MainAxisSize.min,
+    final topInset = MediaQuery.paddingOf(context).top;
+    final w = MediaQuery.sizeOf(context).width;
+    const double barH = 52;
+    final double coverH = topInset + (w * 0.52).clamp(176.0, 236.0);
+    final double avatarSize = (w * 0.28).clamp(96.0, 116.0);
+    const double ring = 5;
+    final double avatarOuter = avatarSize + ring * 2 + 2.6;
+    final double half = avatarOuter / 2;
+
+    final file = p.profileImageFile;
+    final url = p.photoUrl;
+    final hasImage = file != null || (url != null && url.isNotEmpty);
+    final ImageProvider? image = file != null
+        ? FileImage(file)
+        : (url != null && url.isNotEmpty ? NetworkImage(url) : null);
+
+    final coverFile = p.coverImageFile;
+    final coverUrl = p.coverUrl;
+    final ImageProvider? cover = coverFile != null
+        ? FileImage(coverFile)
+        : (coverUrl != null && coverUrl.isNotEmpty
+            ? NetworkImage(coverUrl)
+            : null);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: coverH + half,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // Cover
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: coverH,
+                child: _buildCover(
+                  context,
+                  cover: cover,
+                  topPad: topInset + barH,
+                  bottomPad: half + 10,
+                ),
+              ),
+              // Top bar (over the cover)
+              Positioned(
+                top: topInset,
+                left: 0,
+                right: 0,
+                height: barH,
+                child: _buildTopBar(context, p.isLoadingStats),
+              ),
+              // Edit / add cover
+              Positioned(
+                right: _hPad,
+                top: coverH - 36 - 14,
+                child: _CoverButton(
+                  hasCover: cover != null,
+                  busy: p.isUploadingCover,
+                  onTap: () => _showPickerOptions(context, cover: true),
+                ),
+              ),
+              // Portrait straddling the cover's bottom edge
+              Positioned(
+                top: coverH - half,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: _buildAvatar(
+                    context,
+                    image: image,
+                    hasImage: hasImage,
+                    name: displayName,
+                    size: avatarSize,
+                    ring: ring,
+                    outer: avatarOuter,
+                    file: file,
+                    url: url,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: _hPad),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Flexible(
                 child: Text(
@@ -429,71 +470,167 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                   textAlign: TextAlign.center,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: MT.display.copyWith(fontSize: 24),
+                  style: MT.display.copyWith(fontSize: 26),
                 ),
               ),
-              // Earned badge — existing rule (UserProvider.showVerifiedBadge).
+              // Earned badge — existing rule (showVerifiedBadge).
               if (p.showVerifiedBadge) ...[
-                const SizedBox(width: 6),
-                const Icon(Icons.verified_rounded, color: MT.sage, size: 20),
+                const SizedBox(width: 7),
+                const Icon(Icons.verified_rounded, color: MT.sage, size: 21),
               ],
             ],
           ),
-          if (username.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text('@$username', style: MT.caption.copyWith(fontSize: 13.5)),
-          ],
-          const SizedBox(height: 12),
-          _Pill(label: _roleLabel(p.role)),
-          if (age != null || country.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            _buildMeta(age, country),
-          ],
-          const SizedBox(height: 20),
-          _EditButton(onTap: () => _goToEditProfile(context)),
+        ),
+        if (username.isNotEmpty) ...[
+          const SizedBox(height: 3),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: _hPad),
+            child: Text('@$username',
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MT.caption.copyWith(fontSize: 14)),
+          ),
+        ],
+        const SizedBox(height: 18),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: _hPad),
+          child: Center(
+            child: _InfoCapsule(
+              segments: [
+                _CapsuleSegment(
+                    Icons.workspace_premium_outlined, _roleLabel(p.role),
+                    accent: true),
+                if (age != null) _CapsuleSegment(Icons.cake_outlined, '$age'),
+                if (country.isNotEmpty)
+                  _CapsuleSegment(Icons.location_on_outlined, country),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Full-width cover with rounded bottom corners. Shows the photo the user
+  /// chose; with none it is a calm teal panel (tap to add one).
+  Widget _buildCover(
+    BuildContext context, {
+    required ImageProvider? cover,
+    required double topPad,
+    required double bottomPad,
+  }) {
+    final Widget placeholder = ArahPressable(
+      onTap: () => _showPickerOptions(context, cover: true),
+      semanticLabel: 'Add cover photo',
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [MT.elevated, MT.card],
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
+            child: Center(
+              child: Icon(Icons.landscape_outlined,
+                  size: 38, color: MT.sage.withValues(alpha: 0.35)),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final Widget content = cover == null
+        ? placeholder
+        : Stack(
+            fit: StackFit.expand,
+            children: [
+              Image(
+                image: cover,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => placeholder,
+              ),
+              // Darkens the top so the controls are always readable.
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.5),
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.25),
+                    ],
+                    stops: const [0.0, 0.45, 1.0],
+                  ),
+                ),
+              ),
+            ],
+          );
+
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
+      child: content,
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context, bool loading) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(_hPad, 0, 14, 0),
+      child: Row(
+        children: [
+          Text('PROFILE',
+              style: MT.caption.copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 2.2,
+                  color: MT.text)),
+          const SizedBox(width: 10),
+          AnimatedOpacity(
+            opacity: loading ? 1 : 0,
+            duration: arahDuration(context, 200),
+            child: const SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(strokeWidth: 1.8),
+            ),
+          ),
+          const Spacer(),
+          ArahPressable(
+            onTap: () => _goToSettings(context),
+            color: MT.bg.withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(999),
+            side: BorderSide(color: MT.text.withValues(alpha: 0.18)),
+            semanticLabel: 'Settings',
+            child: const SizedBox(
+              width: 42,
+              height: 42,
+              child: Icon(CupertinoIcons.gear_alt, color: MT.text, size: 20),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildMeta(int? age, String country) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        if (age != null) Text('Age $age', style: MT.caption),
-        if (age != null && country.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text('·', style: MT.caption),
-          ),
-        if (country.isNotEmpty)
-          Flexible(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.location_on_outlined,
-                    size: 14, color: MT.textSecondary),
-                const SizedBox(width: 3),
-                Flexible(
-                  child: Text(country,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: MT.caption),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildAvatar(BuildContext context, UserProvider p, String name) {
-    const double size = 96;
-    final file = p.profileImageFile;
-    final url = p.photoUrl;
-    final hasImage = file != null || (url != null && url.isNotEmpty);
-
-    Widget fallback() {
+  Widget _buildAvatar(
+    BuildContext context, {
+    required ImageProvider? image,
+    required bool hasImage,
+    required String name,
+    required double size,
+    required double ring,
+    required double outer,
+    required File? file,
+    required String? url,
+  }) {
+    Widget initialFace() {
       final initial = name.isNotEmpty ? name[0].toUpperCase() : 'A';
       return Container(
         width: size,
@@ -501,130 +638,76 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         alignment: Alignment.center,
         color: MT.elevated,
         child: Text(initial,
-            style: MT.display.copyWith(fontSize: 38, color: MT.text)),
+            style: MT.display.copyWith(fontSize: size * 0.42, color: MT.text)),
       );
     }
 
-    final Widget face = !hasImage
-        ? fallback()
+    final Widget face = image == null
+        ? initialFace()
         : Image(
-            image: file != null
-                ? FileImage(file) as ImageProvider
-                : NetworkImage(url!),
+            image: image,
             width: size,
             height: size,
             fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => fallback(),
+            errorBuilder: (_, __, ___) => initialFace(),
           );
 
-    return Semantics(
-      button: true,
-      label: hasImage ? 'View profile photo' : 'Add profile photo',
-      child: GestureDetector(
-        onTap: () =>
-            _openAvatar(context, profileImage: file, photoUrl: url),
-        child: SizedBox(
-          width: size + 14,
-          height: size + 14,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(4),
+    final double badgeInset = outer * 0.146 - 17 + 2;
+
+    return SizedBox(
+      width: outer,
+      height: outer,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            child: ArahPressable(
+              onTap: () =>
+                  _openAvatar(context, profileImage: file, photoUrl: url),
+              borderRadius: BorderRadius.circular(999),
+              semanticLabel:
+                  hasImage ? 'View profile photo' : 'Add profile photo',
+              child: Container(
+                padding: EdgeInsets.all(ring),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
+                  color: MT.card,
                   border: Border.all(
-                      color: MT.champagne.withOpacity(0.55), width: 1.5),
+                      color: MT.champagne.withValues(alpha: 0.75), width: 1.3),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      blurRadius: 22,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
                 ),
                 child: Hero(
                   tag: 'profile_photo',
                   child: ClipOval(child: face),
                 ),
               ),
-              Positioned(
-                right: 0,
-                bottom: 2,
-                child: GestureDetector(
-                  onTap: () => _showPickerOptions(context),
-                  child: Semantics(
-                    button: true,
-                    label: 'Change profile photo',
-                    child: Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: MT.elevated,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: MT.bg, width: 2),
-                      ),
-                      child: const Icon(Icons.photo_camera_outlined,
-                          size: 15, color: MT.sage),
-                    ),
-                  ),
-                ),
+            ),
+          ),
+          Positioned(
+            right: badgeInset,
+            bottom: badgeInset,
+            child: ArahPressable(
+              onTap: () => _showPickerOptions(context),
+              color: MT.elevated,
+              borderRadius: BorderRadius.circular(999),
+              side: BorderSide(color: MT.champagne.withValues(alpha: 0.65)),
+              semanticLabel: 'Change profile photo',
+              child: const SizedBox(
+                width: 34,
+                height: 34,
+                child: Icon(Icons.photo_camera_outlined,
+                    size: 16, color: MT.champagne),
               ),
-            ],
+            ),
           ),
-        ),
+        ],
       ),
-    );
-  }
-
-  // ─── Reviews ───────────────────────────────────────────────────────────
-
-  Widget _buildReviews(String uid) {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: _ratingsFor(uid),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _Section(
-            title: 'Reviews',
-            child: Text('Unable to load reviews.', style: MT.caption),
-          );
-        }
-        if (!snapshot.hasData) return const SizedBox.shrink();
-
-        final reviews = snapshot.data!.docs.map((d) => d.data()).where((d) {
-          final rating = (d['rating'] as num?)?.toDouble() ?? 0;
-          final text = (d['reviewText'] as String? ?? '').trim();
-          return rating > 0 || text.isNotEmpty;
-        }).toList();
-        if (reviews.isEmpty) return const SizedBox.shrink();
-
-        final visible = _showAllReviews
-            ? reviews
-            : reviews.take(_reviewPreviewCount).toList();
-        final canToggle = reviews.length > _reviewPreviewCount;
-
-        return _Section(
-          title: 'Reviews',
-          trailing: Text('${reviews.length}', style: MT.caption),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _GroupCard(children: [
-                for (final r in visible)
-                  _ReviewRow(
-                    rating: (r['rating'] as num?)?.toDouble() ?? 0,
-                    text: (r['reviewText'] as String? ?? '').trim(),
-                    date: _formatDate(r['createdAt']),
-                  ),
-              ]),
-              if (canToggle)
-                Align(
-                  alignment: Alignment.center,
-                  child: TextButton(
-                    onPressed: () =>
-                        setState(() => _showAllReviews = !_showAllReviews),
-                    child: Text(_showAllReviews
-                        ? 'Show fewer'
-                        : 'Show all ${reviews.length}'),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
     );
   }
 }
@@ -633,11 +716,34 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
 // Small presentational widgets (private to this screen)
 // ═══════════════════════════════════════════════════════════════════════
 
+/// Fade + slight rise on first build, staggered by [index]. Instant under
+/// reduced motion.
+class _Reveal extends StatelessWidget {
+  final int index;
+  final Widget child;
+  const _Reveal({required this.index, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: arahDuration(context, 320 + index.clamp(0, 6) * 60),
+      curve: Curves.easeOutCubic,
+      builder: (context, v, child) => Opacity(
+        opacity: v,
+        child: Transform.translate(
+            offset: Offset(0, (1 - v) * 12), child: child),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Small champagne caption followed by a hairline that fills the row.
 class _Section extends StatelessWidget {
   final String title;
   final Widget child;
-  final Widget? trailing;
-  const _Section({required this.title, required this.child, this.trailing});
+  const _Section({required this.title, required this.child});
 
   @override
   Widget build(BuildContext context) {
@@ -645,20 +751,20 @@ class _Section extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(bottom: 12, left: 2),
+          padding: const EdgeInsets.only(bottom: 14),
           child: Row(
             children: [
-              Expanded(
-                child: Text(
-                  title.toUpperCase(),
-                  style: MT.caption.copyWith(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.1,
-                  ),
+              Text(
+                title.toUpperCase(),
+                style: MT.caption.copyWith(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.8,
+                  color: MT.champagne,
                 ),
               ),
-              if (trailing != null) trailing!,
+              const SizedBox(width: 14),
+              const Expanded(child: Divider(height: 1, color: MT.border)),
             ],
           ),
         ),
@@ -668,59 +774,234 @@ class _Section extends StatelessWidget {
   }
 }
 
-/// One card holding several rows separated by hairlines.
-class _GroupCard extends StatelessWidget {
-  final List<Widget> children;
-  const _GroupCard({required this.children});
+/// Small glass pill on the cover to add or change the cover photo.
+class _CoverButton extends StatelessWidget {
+  final bool hasCover;
+  final bool busy;
+  final VoidCallback onTap;
+  const _CoverButton(
+      {required this.hasCover, required this.busy, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    final rows = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      if (i > 0) rows.add(const Divider(height: 1, color: MT.border));
-      rows.add(children[i]);
-    }
-    return Container(
-      decoration: BoxDecoration(
-        color: MT.card,
-        borderRadius: BorderRadius.circular(MT.radiusCard),
-        border: Border.all(color: MT.border),
+    return ArahPressable(
+      onTap: busy ? null : onTap,
+      color: MT.bg.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(999),
+      side: BorderSide(color: MT.text.withValues(alpha: 0.2)),
+      semanticLabel: hasCover ? 'Edit cover photo' : 'Add cover photo',
+      child: SizedBox(
+        height: 36,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (busy)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 1.8),
+                )
+              else
+                const Icon(Icons.photo_camera_outlined,
+                    size: 16, color: MT.text),
+              const SizedBox(width: 7),
+              Text(hasCover ? 'Edit cover' : 'Add cover',
+                  style: MT.label.copyWith(fontSize: 12.5)),
+            ],
+          ),
+        ),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(children: rows),
     );
   }
 }
 
-class _InfoRow extends StatelessWidget {
+class _CapsuleSegment {
   final IconData icon;
   final String label;
-  final String value;
-  const _InfoRow(
-      {required this.icon, required this.label, required this.value});
+  final bool accent;
+  const _CapsuleSegment(this.icon, this.label, {this.accent = false});
+}
+
+/// One tidy capsule holding role · age · country, split by hairlines.
+/// Segments shrink with ellipsis, so it never overflows on narrow screens.
+class _InfoCapsule extends StatelessWidget {
+  final List<_CapsuleSegment> segments;
+  const _InfoCapsule({required this.segments});
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Icon(icon, size: 20, color: MT.sage),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: MT.caption),
-                const SizedBox(height: 2),
-                Text(value,
-                    style: MT.label.copyWith(fontSize: 14.5, height: 1.35)),
-              ],
+    final cells = <Widget>[];
+    for (var i = 0; i < segments.length; i++) {
+      final seg = segments[i];
+      if (i > 0) {
+        cells.add(Container(
+          width: 1,
+          height: 16,
+          margin: const EdgeInsets.symmetric(horizontal: 12),
+          color: MT.border,
+        ));
+      }
+      final color = seg.accent ? MT.champagne : MT.textSecondary;
+      cells.add(Flexible(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(seg.icon, size: 16, color: color),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                seg.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MT.label.copyWith(
+                  fontSize: 13,
+                  fontWeight: seg.accent ? FontWeight.w600 : FontWeight.w500,
+                  color: seg.accent ? MT.champagne : MT.text,
+                ),
+              ),
             ),
+          ],
+        ),
+      ));
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+      decoration: BoxDecoration(
+        color: MT.card.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: MT.border),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: cells),
+    );
+  }
+}
+
+class _StatData {
+  final String value;
+  final String label;
+  final bool star;
+  final VoidCallback? onTap;
+  const _StatData(
+      {required this.value, required this.label, this.star = false, this.onTap});
+}
+
+/// Headline numbers in one open band between two hairlines.
+class _StatsBand extends StatelessWidget {
+  final List<_StatData> items;
+  const _StatsBand({required this.items});
+
+  @override
+  Widget build(BuildContext context) {
+    final cells = <Widget>[];
+    for (var i = 0; i < items.length; i++) {
+      if (i > 0) cells.add(const VerticalDivider(width: 1, color: MT.border));
+      cells.add(Expanded(child: _StatCell(data: items[i])));
+    }
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [MT.elevated.withValues(alpha: 0.45), MT.card.withValues(alpha: 0.15)],
+        ),
+        border: const Border.symmetric(
+          horizontal: BorderSide(color: MT.border),
+        ),
+      ),
+      child: IntrinsicHeight(child: Row(children: cells)),
+    );
+  }
+}
+
+class _StatCell extends StatelessWidget {
+  final _StatData data;
+  const _StatCell({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 20),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (data.star) ...[
+                const Icon(Icons.star_rounded, size: 20, color: MT.champagne),
+                const SizedBox(width: 3),
+              ],
+              Flexible(
+                child: Text(
+                  data.value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MT.display.copyWith(fontSize: 28),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            data.label.toUpperCase(),
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: MT.caption.copyWith(
+                fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w500),
           ),
         ],
       ),
     );
+    if (data.onTap == null) return content;
+    return Semantics(
+      button: true,
+      label: '${data.value} ${data.label}. Open orders',
+      excludeSemantics: true,
+      child: InkWell(onTap: data.onTap, child: content),
+    );
+  }
+}
+
+class _LedgerData {
+  final String label;
+  final String value;
+  const _LedgerData(this.label, this.value);
+}
+
+/// Label on the left, value on the right, hairline between rows.
+class _Ledger extends StatelessWidget {
+  final List<_LedgerData> rows;
+  const _Ledger({required this.rows});
+
+  @override
+  Widget build(BuildContext context) {
+    final children = <Widget>[];
+    for (var i = 0; i < rows.length; i++) {
+      if (i > 0) children.add(const Divider(height: 1, color: MT.border));
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 15),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(rows[i].label, style: MT.caption.copyWith(fontSize: 13.5)),
+              const SizedBox(width: 20),
+              Expanded(
+                child: Text(
+                  rows[i].value,
+                  textAlign: TextAlign.right,
+                  style: MT.label.copyWith(fontSize: 14.5, height: 1.4),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(children: children);
   }
 }
 
@@ -731,44 +1012,55 @@ class _LinkData {
   const _LinkData(this.icon, this.title, this.url);
 }
 
-class _LinkRow extends StatelessWidget {
-  final _LinkData data;
-  final String display;
-  final VoidCallback onTap;
-  const _LinkRow(
-      {required this.data, required this.display, required this.onTap});
+class _LinkList extends StatelessWidget {
+  final List<_LinkData> links;
+  final String Function(String) display;
+  final Future<void> Function(String) onOpen;
+  const _LinkList(
+      {required this.links, required this.display, required this.onOpen});
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            Icon(data.icon, size: 20, color: MT.sage),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    final children = <Widget>[];
+    for (var i = 0; i < links.length; i++) {
+      if (i > 0) children.add(const Divider(height: 1, color: MT.border));
+      final l = links[i];
+      final shown = display(l.url);
+      children.add(
+        Semantics(
+          button: true,
+          label: '${l.title}, $shown',
+          excludeSemantics: true,
+          child: InkWell(
+            onTap: () => onOpen(l.url),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              child: Row(
                 children: [
-                  Text(data.title,
-                      style: MT.label.copyWith(fontSize: 14.5)),
-                  const SizedBox(height: 2),
-                  Text(display,
+                  Icon(l.icon, size: 20, color: MT.sage),
+                  const SizedBox(width: 14),
+                  Text(l.title, style: MT.label.copyWith(fontSize: 14.5)),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Text(
+                      shown,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: MT.caption),
+                      textAlign: TextAlign.right,
+                      style: MT.caption,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  const Icon(Icons.north_east_rounded,
+                      size: 16, color: MT.textSecondary),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            const Icon(Icons.north_east_rounded,
-                size: 18, color: MT.textSecondary),
-          ],
+          ),
         ),
-      ),
-    );
+      );
+    }
+    return Column(children: children);
   }
 }
 
@@ -781,150 +1073,11 @@ class _SkillChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-        color: MT.card,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: MT.border),
+        border: Border.all(color: MT.champagne.withValues(alpha: 0.35)),
       ),
       child: Text(label, style: MT.label.copyWith(fontSize: 13)),
     );
-  }
-}
-
-class _Pill extends StatelessWidget {
-  final String label;
-  const _Pill({required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      decoration: BoxDecoration(
-        color: MT.elevated,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: MT.label.copyWith(
-            fontSize: 12.5, color: MT.sage, fontWeight: FontWeight.w600),
-      ),
-    );
-  }
-}
-
-class _EditButton extends StatelessWidget {
-  final VoidCallback onTap;
-  const _EditButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return ArahPressable(
-      onTap: onTap,
-      color: MT.elevated,
-      borderRadius: BorderRadius.circular(MT.radiusButton),
-      side: BorderSide(color: MT.champagne.withOpacity(0.45)),
-      semanticLabel: 'Edit profile',
-      child: SizedBox(
-        height: 48,
-        width: double.infinity,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.edit_outlined, size: 18, color: MT.champagne),
-            const SizedBox(width: 8),
-            Text('Edit profile',
-                style: MT.button.copyWith(fontSize: 15, color: MT.champagne)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StatData {
-  final String value;
-  final String label;
-  final bool star;
-  final VoidCallback? onTap;
-  const _StatData(
-      {required this.value,
-      required this.label,
-      this.star = false,
-      this.onTap});
-}
-
-/// All overview numbers in one card, two per row. Items are built only from
-/// values that really exist, so the grid grows/shrinks with the data.
-class _StatsCard extends StatelessWidget {
-  final List<_StatData> items;
-  const _StatsCard({required this.items});
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = <Widget>[];
-    for (var i = 0; i < items.length; i += 2) {
-      final a = items[i];
-      final b = i + 1 < items.length ? items[i + 1] : null;
-      if (rows.isNotEmpty) rows.add(const Divider(height: 1, color: MT.border));
-      rows.add(IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(child: _StatTile(data: a)),
-            if (b != null) ...[
-              const VerticalDivider(width: 1, color: MT.border),
-              Expanded(child: _StatTile(data: b)),
-            ] else
-              const Expanded(child: SizedBox.shrink()),
-          ],
-        ),
-      ));
-    }
-    return Container(
-      decoration: BoxDecoration(
-        color: MT.card,
-        borderRadius: BorderRadius.circular(MT.radiusCard),
-        border: Border.all(color: MT.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(children: rows),
-    );
-  }
-}
-
-class _StatTile extends StatelessWidget {
-  final _StatData data;
-  const _StatTile({required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (data.star) ...[
-                const Icon(Icons.star_rounded, size: 20, color: MT.champagne),
-                const SizedBox(width: 4),
-              ],
-              Flexible(
-                child: Text(
-                  data.value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MT.title.copyWith(fontSize: 22),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(data.label, style: MT.caption),
-        ],
-      ),
-    );
-    if (data.onTap == null) return content;
-    return InkWell(onTap: data.onTap, child: content);
   }
 }
 
@@ -943,7 +1096,6 @@ class _CompletionRow extends StatelessWidget {
         : 'Add: ${missing.take(3).join(', ')}';
     return ArahPressable(
       onTap: onTap,
-      color: MT.card,
       borderRadius: BorderRadius.circular(MT.radiusCard),
       side: const BorderSide(color: MT.border),
       semanticLabel: 'Profile $pct percent complete. $hint',
@@ -958,73 +1110,32 @@ class _CompletionRow extends StatelessWidget {
                   child: Text('Profile $pct% complete',
                       style: MT.label.copyWith(fontSize: 14)),
                 ),
+                Text('Continue',
+                    style: MT.caption.copyWith(color: MT.champagne)),
+                const SizedBox(width: 2),
                 const Icon(Icons.chevron_right_rounded,
-                    size: 20, color: MT.textSecondary),
+                    size: 18, color: MT.champagne),
               ],
             ),
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                value: progress.clamp(0.0, 1.0),
-                minHeight: 4,
-                backgroundColor: MT.border,
-                valueColor: const AlwaysStoppedAnimation<Color>(MT.sage),
+            const SizedBox(height: 12),
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: progress.clamp(0.0, 1.0)),
+              duration: arahDuration(context, 700),
+              curve: Curves.easeOutCubic,
+              builder: (context, v, _) => ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: v,
+                  minHeight: 3,
+                  backgroundColor: MT.border,
+                  valueColor: const AlwaysStoppedAnimation<Color>(MT.champagne),
+                ),
               ),
             ),
             const SizedBox(height: 10),
             Text(hint, style: MT.caption),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _ReviewRow extends StatelessWidget {
-  final double rating;
-  final String text;
-  final String date;
-  const _ReviewRow(
-      {required this.rating, required this.text, required this.date});
-
-  @override
-  Widget build(BuildContext context) {
-    final full = rating.round().clamp(0, 5);
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (rating > 0)
-                Semantics(
-                  label: '${rating.toStringAsFixed(1)} out of 5 stars',
-                  excludeSemantics: true,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < 5; i++)
-                        Icon(
-                          i < full
-                              ? Icons.star_rounded
-                              : Icons.star_outline_rounded,
-                          size: 16,
-                          color: i < full ? MT.champagne : MT.border,
-                        ),
-                    ],
-                  ),
-                ),
-              const Spacer(),
-              if (date.isNotEmpty) Text(date, style: MT.caption),
-            ],
-          ),
-          if (text.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(text, style: MT.body.copyWith(fontSize: 14, height: 1.55)),
-          ],
-        ],
       ),
     );
   }

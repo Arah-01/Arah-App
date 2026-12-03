@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:provider/provider.dart';
 import '../../app/theme/app_theme.dart';
+import '../../app/theme/midnight_teal.dart';
+import '../../app/widgets/brand/arah_motion.dart';
+import '../../app/widgets/brand/arah_ui.dart';
 import '../../provider/request_provider.dart';
 import '../../provider/user_provider.dart';
 import 'package:country_picker/country_picker.dart';
@@ -247,7 +250,11 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
         centerTitle: false,
       ),
       body: SafeArea(
-        child: SingleChildScrollView(
+        child: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 10.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -420,7 +427,7 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
               Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
-color: Theme.of(context).colorScheme.surfaceContainerHighest,
+color: MT.card,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: Theme.of(context).dividerColor),
                 ),
@@ -431,7 +438,9 @@ color: Theme.of(context).colorScheme.surfaceContainerHighest,
                         onTap: () => context
                             .read<RequestProvider>()
                             .updateBudgetType('Fixed Price'),
-                        child: Container(
+                        child: AnimatedContainer(
+                          duration: arahDuration(context, 160),
+                          curve: Curves.easeOut,
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           decoration: BoxDecoration(
                             color: budgetType == 'Fixed Price'
@@ -470,7 +479,9 @@ color: Theme.of(context).colorScheme.surfaceContainerHighest,
                         onTap: () => context
                             .read<RequestProvider>()
                             .updateBudgetType('Negotiable'),
-                        child: Container(
+                        child: AnimatedContainer(
+                          duration: arahDuration(context, 160),
+                          curve: Curves.easeOut,
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           decoration: BoxDecoration(
                             color: budgetType == 'Negotiable'
@@ -694,32 +705,21 @@ color: Theme.of(context).colorScheme.surfaceContainerHighest,
                 maxLines: 4,
                 decoration: _inputDeco("Provide any extra details here..."),
               ),
-              const SizedBox(height: 40),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton(
-                  onPressed: requestProvider.isLoading ? null : _submit,
-                  style: ElevatedButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    elevation: 0,
-                  ),
-                  child: requestProvider.isLoading
-                      ? const SizedBox()
-                      : const Text(
-                          "Post Request",
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                ),
-              ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 24),
             ],
           ),
+        ),
+            ),
+            // Pinned above the keyboard: "Post Request" is always reachable
+            // and never covers a field (the scroll area above shrinks).
+            ArahStickyActionBar(
+              child: ArahPrimaryButton(
+                label: 'Post Request',
+                loading: requestProvider.isLoading,
+                onPressed: _submit,
+              ),
+            ),
+          ],
         ),
       ),
     );
