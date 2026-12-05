@@ -11,10 +11,15 @@ class FirebaseAuthService {
 
   // Sign in with email and password
   Future<UserCredential> signIn(String email, String password) async {
-    return await _auth.signInWithEmailAndPassword(
+    final credential = await _auth.signInWithEmailAndPassword(
       email: email.trim(),
       password: password,
     );
+    final user = credential.user;
+    if (user != null && !user.emailVerified) {
+      await user.sendEmailVerification();
+    }
+    return credential;
   }
   Future<void> sendPasswordResetEmail(String email) async {
   await FirebaseAuth.instance.sendPasswordResetEmail(
