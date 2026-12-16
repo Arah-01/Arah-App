@@ -43,7 +43,7 @@ class SmartMatchingService {
 
       // Update positive review buyer IDs & count
       final List<String> positiveReviewBuyerIds = List<String>.from(
-        data['positiveReviewbuyerids'] ?? [],
+        data['positiveReviewBuyerIds'] ?? [],
       );
       if (isPositiveReview && !positiveReviewBuyerIds.contains(buyerId)) {
         positiveReviewBuyerIds.add(buyerId);
