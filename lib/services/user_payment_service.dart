@@ -30,6 +30,15 @@ enum EscrowOrderStatus {
   }
 }
 
+enum RefundScenario {
+  buyerCancelBeforeAccept('BUYER_CANCEL_BEFORE_ACCEPT'),
+  buyerVoluntaryCancelAfterAccept('BUYER_VOLUNTARY_CANCEL_AFTER_ACCEPT'),
+  sellerFailedOrMissedDeadline('SELLER_FAILED_OR_MISSED_DEADLINE');
+
+  const RefundScenario(this.code);
+  final String code;
+}
+
 class EscrowOrderModel {
   EscrowOrderModel({
     required this.orderId,
@@ -45,6 +54,10 @@ class EscrowOrderModel {
     this.gatewayPaymentId,
     this.gatewayTransferId,
     this.disputeReason,
+    this.refundScenario,
+    this.refundAmountMinor,
+    this.retainedFeeMinor,
+    this.gatewayFeeAbsorbedBy,
   });
 
   final String orderId;
@@ -60,6 +73,10 @@ class EscrowOrderModel {
   final String? gatewayPaymentId;
   final String? gatewayTransferId;
   final String? disputeReason;
+  final String? refundScenario;
+  final int? refundAmountMinor;
+  final int? retainedFeeMinor;
+  final String? gatewayFeeAbsorbedBy;
 
   factory EscrowOrderModel.fromMap(String id, Map<String, dynamic> map) {
     return EscrowOrderModel(
@@ -76,6 +93,10 @@ class EscrowOrderModel {
       gatewayPaymentId: map['gatewayPaymentId'] as String?,
       gatewayTransferId: map['gatewayTransferId'] as String?,
       disputeReason: map['disputeReason'] as String?,
+      refundScenario: map['refundScenario'] as String?,
+      refundAmountMinor: (map['refundAmountMinor'] as num?)?.toInt(),
+      retainedFeeMinor: (map['retainedFeeMinor'] as num?)?.toInt(),
+      gatewayFeeAbsorbedBy: map['gatewayFeeAbsorbedBy'] as String?,
     );
   }
 }
@@ -104,6 +125,35 @@ class CreateEscrowOrderResult {
       amountMinor: (json['amountMinor'] as num).toInt(),
       platformFeeMinor: (json['platformFeeMinor'] as num).toInt(),
       sellerPayoutMinor: (json['sellerPayoutMinor'] as num).toInt(),
+      currency: json['currency'] as String,
+    );
+  }
+}
+
+class RefundOrderResult {
+  RefundOrderResult({
+    required this.status,
+    required this.refundId,
+    required this.refundScenario,
+    required this.refundAmountMinor,
+    required this.retainedFeeMinor,
+    required this.currency,
+  });
+
+  final String status;
+  final String refundId;
+  final String refundScenario;
+  final int refundAmountMinor;
+  final int retainedFeeMinor;
+  final String currency;
+
+  factory RefundOrderResult.fromJson(Map<String, dynamic> json) {
+    return RefundOrderResult(
+      status: json['status'] as String,
+      refundId: json['refundId'] as String,
+      refundScenario: json['refundScenario'] as String,
+      refundAmountMinor: (json['refundAmountMinor'] as num).toInt(),
+      retainedFeeMinor: (json['retainedFeeMinor'] as num).toInt(),
       currency: json['currency'] as String,
     );
   }
@@ -210,14 +260,19 @@ class UserPaymentService {
     await _post('/releasePayout', {'orderId': orderId});
   }
 
-  Future<void> refundOrder({
+  Future<RefundOrderResult> refundOrder({
     required String orderId,
     required String reason,
+    required RefundScenario refundScenario,
+    bool sellerAccepted = false,
   }) async {
-    await _post('/refundOrder', {
+    final json = await _post('/refundOrder', {
       'orderId': orderId,
       'reason': reason,
+      'refundScenario': refundScenario.code,
+      'sellerAccepted': sellerAccepted,
     });
+    return RefundOrderResult.fromJson(json);
   }
 
   Future<void> raiseDispute({
