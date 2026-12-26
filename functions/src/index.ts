@@ -144,13 +144,14 @@ export const releasePayout = onRequest({ cors: true }, async (req, res) => {
   }
 });
 
-// 3. Refund Order (Policy-aware: 3 distinct scenarios)
+// 3. Refund Order (Policy-aware + Firestore transaction safety+ 3 different refund scenarios)
 export const refundOrder = onRequest({ cors: true }, async (req, res) => {
   try {
     if (req.method !== "POST") {
       res.status(405).json({ error: "Method not allowed" });
       return;
     }
+
     const user = await verifyAuth(req);
     const {
       orderId,
@@ -159,82 +160,138 @@ export const refundOrder = onRequest({ cors: true }, async (req, res) => {
       sellerAccepted = false,
     } = req.body ?? {};
 
-    if (!orderId) {
+    if (!orderId || typeof orderId !== "string") {
       res.status(400).json({ error: "orderId is required" });
       return;
     }
 
     const orderRef = db.collection("escrow_orders").doc(orderId);
-    const snap = await orderRef.get();
-    if (!snap.exists) {
-      res.status(404).json({ error: "Order not found" });
-      return;
-    }
+    const allowedStatuses = [
+      "HELD_IN_ESCROW",
+      "DELIVERED",
+      "DISPUTED",
+      "PAYMENT_PENDING",
+    ];
 
-    const order = snap.data()!;
-    if (order.buyerId !== user.uid && order.sellerId !== user.uid) {
-      res.status(403).json({ error: "Unauthorized" });
-      return;
-    }
+    // Step 1: Atomic lock & refund calculation inside Firestore transaction
+    const txResult = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists) {
+        throw Object.assign(new Error("Order not found"), { status: 404 });
+      }
 
-    const allowedStatuses = ["HELD_IN_ESCROW", "DELIVERED", "DISPUTED", "PAYMENT_PENDING"];
-    if (!allowedStatuses.includes(order.status)) {
-      res.status(409).json({ error: `Cannot refund in status ${order.status}` });
-      return;
-    }
+      const order = snap.data()!;
+      if (order.buyerId !== user.uid && order.sellerId !== user.uid) {
+        throw Object.assign(new Error("Unauthorized"), { status: 403 });
+      }
 
-    const totalMinor = Number(order.amountMinor);
-    const hasSellerAccepted = Boolean(order.sellerAccepted ?? sellerAccepted);
+      if (order.status === "REFUNDED") {
+        throw Object.assign(new Error("Order is already refunded"), { status: 409 });
+      }
 
-    let resolvedScenario: string;
-    let refundAmountMinor: number;
-    let retainedFeeMinor: number;
+      if (order.refundInProgress === true) {
+        throw Object.assign(new Error("Refund already in progress"), { status: 409 });
+      }
 
-    if (refundScenario === "SELLER_FAILED_OR_MISSED_DEADLINE") {
-      // Seller failed or missed deadline -> 100% refund to buyer, 0% ARAH commission
-      resolvedScenario = "SELLER_FAILED_OR_MISSED_DEADLINE";
-      refundAmountMinor = totalMinor;
-      retainedFeeMinor = 0;
-    } else if (refundScenario === "BUYER_CANCEL_BEFORE_ACCEPT" || !hasSellerAccepted) {
-      // Buyer cancelled before seller accepted -> 100% full refund
-      resolvedScenario = "BUYER_CANCEL_BEFORE_ACCEPT";
-      refundAmountMinor = totalMinor;
-      retainedFeeMinor = 0;
-    } else {
-      // Buyer voluntarily cancelled after seller accepted/started -> 91% refund, 9% retained by ARAH
-      resolvedScenario = "BUYER_VOLUNTARY_CANCEL_AFTER_ACCEPT";
-      retainedFeeMinor = Math.round(totalMinor * 0.09);
-      refundAmountMinor = totalMinor - retainedFeeMinor;
-    }
+      if (!allowedStatuses.includes(order.status)) {
+        throw Object.assign(
+          new Error(`Cannot refund in status ${order.status}`),
+          { status: 409 }
+        );
+      }
 
-    const gateway = getGatewayAdapter(order.currency);
-    const result = await gateway.refundOrder({
-      orderId,
-      gatewayOrderId: order.gatewayOrderId,
-      amountMinor: refundAmountMinor,
-      currency: order.currency,
-      reason: `${resolvedScenario}: ${reason}`,
+      const totalMinor = Number(order.amountMinor);
+      if (!Number.isFinite(totalMinor) || totalMinor <= 0) {
+        throw Object.assign(new Error("Invalid order amountMinor"), { status: 400 });
+      }
+
+      const hasSellerAccepted = Boolean(order.sellerAccepted ?? sellerAccepted);
+
+      let resolvedScenario: string;
+      let refundAmountMinor: number;
+      let retainedFeeMinor: number;
+
+      if (refundScenario === "SELLER_FAILED_OR_MISSED_DEADLINE") {
+        resolvedScenario = "SELLER_FAILED_OR_MISSED_DEADLINE";
+        refundAmountMinor = totalMinor;
+        retainedFeeMinor = 0;
+      } else if (
+        refundScenario === "BUYER_CANCEL_BEFORE_ACCEPT" ||
+        !hasSellerAccepted
+      ) {
+        resolvedScenario = "BUYER_CANCEL_BEFORE_ACCEPT";
+        refundAmountMinor = totalMinor;
+        retainedFeeMinor = 0;
+      } else {
+        resolvedScenario = "BUYER_VOLUNTARY_CANCEL_AFTER_ACCEPT";
+        retainedFeeMinor = Math.round(totalMinor * 0.09);
+        refundAmountMinor = totalMinor - retainedFeeMinor;
+      }
+
+      tx.update(orderRef, {
+        refundInProgress: true,
+        refundRequestedBy: user.uid,
+        refundScenario: resolvedScenario,
+        refundAmountMinor,
+        retainedFeeMinor,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      return {
+        order,
+        resolvedScenario,
+        refundAmountMinor,
+        retainedFeeMinor,
+      };
     });
 
-    await orderRef.update({
-      status: "REFUNDED",
-      gatewayRefundId: result.refundId,
-      refundScenario: resolvedScenario,
-      refundAmountMinor,
-      retainedFeeMinor,
-      gatewayFeeAbsorbedBy: "TBD_PENDING_GATEWAY_CONFIRMATION",
-      refundReason: String(reason),
-      refundedAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    // Step 2: External gateway refund outside transaction retry loop
+    const gateway = getGatewayAdapter(txResult.order.currency);
+    let gatewayResult: { refundId: string };
+
+    try {
+      gatewayResult = await gateway.refundOrder({
+        orderId,
+        gatewayOrderId: txResult.order.gatewayOrderId,
+        amountMinor: txResult.refundAmountMinor,
+        currency: txResult.order.currency,
+        reason: `${txResult.resolvedScenario}: ${reason}`,
+      });
+    } catch (gatewayErr: any) {
+      await orderRef.update({
+        refundInProgress: false,
+        lastRefundError: gatewayErr?.message ?? "Gateway refund failed",
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      throw gatewayErr;
+    }
+
+    // Step 3: Finalize order status atomically
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists) return;
+
+      tx.update(orderRef, {
+        status: "REFUNDED",
+        refundInProgress: false,
+        gatewayRefundId: gatewayResult.refundId,
+        refundScenario: txResult.resolvedScenario,
+        refundAmountMinor: txResult.refundAmountMinor,
+        retainedFeeMinor: txResult.retainedFeeMinor,
+        gatewayFeeAbsorbedBy: "TBD_PENDING_GATEWAY_CONFIRMATION",
+        refundReason: String(reason),
+        refundedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
     });
 
     res.status(200).json({
       status: "REFUNDED",
-      refundId: result.refundId,
-      refundScenario: resolvedScenario,
-      refundAmountMinor,
-      retainedFeeMinor,
-      currency: order.currency,
+      refundId: gatewayResult.refundId,
+      refundScenario: txResult.resolvedScenario,
+      refundAmountMinor: txResult.refundAmountMinor,
+      retainedFeeMinor: txResult.retainedFeeMinor,
+      currency: txResult.order.currency,
     });
   } catch (err: any) {
     res.status(err?.status ?? 500).json({ error: err?.message ?? "Internal error" });
