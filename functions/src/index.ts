@@ -144,7 +144,7 @@ export const releasePayout = onRequest({ cors: true }, async (req, res) => {
   }
 });
 
-// 3. Refund Order
+// 3. Refund Order (Policy-aware: 3 distinct scenarios)
 export const refundOrder = onRequest({ cors: true }, async (req, res) => {
   try {
     if (req.method !== "POST") {
@@ -152,7 +152,13 @@ export const refundOrder = onRequest({ cors: true }, async (req, res) => {
       return;
     }
     const user = await verifyAuth(req);
-    const { orderId, reason = "Task not completed" } = req.body ?? {};
+    const {
+      orderId,
+      reason = "Order cancelled",
+      refundScenario, // 'BUYER_CANCEL_BEFORE_ACCEPT' | 'BUYER_VOLUNTARY_CANCEL_AFTER_ACCEPT' | 'SELLER_FAILED_OR_MISSED_DEADLINE'
+      sellerAccepted = false,
+    } = req.body ?? {};
+
     if (!orderId) {
       res.status(400).json({ error: "orderId is required" });
       return;
@@ -170,33 +176,71 @@ export const refundOrder = onRequest({ cors: true }, async (req, res) => {
       res.status(403).json({ error: "Unauthorized" });
       return;
     }
-    if (order.status !== "HELD_IN_ESCROW" && order.status !== "DELIVERED" && order.status !== "DISPUTED") {
+
+    const allowedStatuses = ["HELD_IN_ESCROW", "DELIVERED", "DISPUTED", "PAYMENT_PENDING"];
+    if (!allowedStatuses.includes(order.status)) {
       res.status(409).json({ error: `Cannot refund in status ${order.status}` });
       return;
+    }
+
+    const totalMinor = Number(order.amountMinor);
+    const hasSellerAccepted = Boolean(order.sellerAccepted ?? sellerAccepted);
+
+    let resolvedScenario: string;
+    let refundAmountMinor: number;
+    let retainedFeeMinor: number;
+
+    if (refundScenario === "SELLER_FAILED_OR_MISSED_DEADLINE") {
+      // Seller failed or missed deadline -> 100% refund to buyer, 0% ARAH commission
+      resolvedScenario = "SELLER_FAILED_OR_MISSED_DEADLINE";
+      refundAmountMinor = totalMinor;
+      retainedFeeMinor = 0;
+    } else if (refundScenario === "BUYER_CANCEL_BEFORE_ACCEPT" || !hasSellerAccepted) {
+      // Buyer cancelled before seller accepted -> 100% full refund
+      resolvedScenario = "BUYER_CANCEL_BEFORE_ACCEPT";
+      refundAmountMinor = totalMinor;
+      retainedFeeMinor = 0;
+    } else {
+      // Buyer voluntarily cancelled after seller accepted/started -> 91% refund, 9% retained by ARAH
+      resolvedScenario = "BUYER_VOLUNTARY_CANCEL_AFTER_ACCEPT";
+      retainedFeeMinor = Math.round(totalMinor * 0.09);
+      refundAmountMinor = totalMinor - retainedFeeMinor;
     }
 
     const gateway = getGatewayAdapter(order.currency);
     const result = await gateway.refundOrder({
       orderId,
       gatewayOrderId: order.gatewayOrderId,
-      amountMinor: order.amountMinor,
+      amountMinor: refundAmountMinor,
       currency: order.currency,
-      reason,
+      reason: `${resolvedScenario}: ${reason}`,
     });
 
     await orderRef.update({
       status: "REFUNDED",
       gatewayRefundId: result.refundId,
-      refundReason: reason,
+      refundScenario: resolvedScenario,
+      refundAmountMinor,
+      retainedFeeMinor,
+      gatewayFeeAbsorbedBy: "TBD_PENDING_GATEWAY_CONFIRMATION",
+      refundReason: String(reason),
       refundedAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    res.status(200).json({ status: "REFUNDED", refundId: result.refundId });
+    res.status(200).json({
+      status: "REFUNDED",
+      refundId: result.refundId,
+      refundScenario: resolvedScenario,
+      refundAmountMinor,
+      retainedFeeMinor,
+      currency: order.currency,
+    });
   } catch (err: any) {
     res.status(err?.status ?? 500).json({ error: err?.message ?? "Internal error" });
   }
 });
+
 
 // 4. Raise Dispute (freezes 48h auto-release)
 export const raiseDispute = onRequest({ cors: true }, async (req, res) => {
