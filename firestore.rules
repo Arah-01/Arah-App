@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Escrow Orders: Buyer aur Seller sirf apna order READ kar sakte hain.
+    // Client-side CREATE / UPDATE / DELETE completely blocked.
+    match /escrow_orders/{orderId} {
+      allow read: if request.auth != null && (
+        request.auth.uid == resource.data.buyerId ||
+        request.auth.uid == resource.data.sellerId
+      );
+      allow write: if false;
+    }
+
+    // Webhook Events (idempotency log): Sirf backend access
+    match /webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    // Seller Payout Accounts: Sirf owner READ kar sakta hai, write backend-only
+    match /seller_payout_accounts/{sellerId} {
+      allow read: if request.auth != null && request.auth.uid == sellerId;
+      allow write: if false;
+    }
+  }
+}
