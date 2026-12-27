@@ -56,3 +56,24 @@ class MatchResult {
     );
   }
 }
+
+class SmartMatchResult {
+  final UserModel seller;
+  final double score; // 0.0 to 100.0
+  final int rank; // 1-based rank
+  final bool isFallback;
+
+  const SmartMatchResult({
+    required this.seller,
+    required this.score,
+    required this.rank,
+    required this.isFallback,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'sellerId': seller.id,
+        'score': double.parse(score.toStringAsFixed(2)),
+        'rank': rank,
+        'isFallback': isFallback,
+      };
+}

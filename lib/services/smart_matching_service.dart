@@ -94,18 +94,18 @@ class SmartMatchingService {
     });
   }
 
-  /// Smart Matching with Category Separation, Skill + Trust + Experience Weightage,
-  /// and Balanced/Alternate Exposure for similarly matched profiles.
-
-  Future<List<UserModel>> getSmartMatchedSellers({
+   /// Detailed Smart Matching returning score, rank, and fallback indicator.
+  /// Handles both 'active' and 'Active' accountStatus without changing UserModel.
+  Future<List<SmartMatchResult>> getSmartMatchedSellersWithDetails({
     required String buyerCategory,
     required List<String> requiredSkills,
     String? buyerId,
+    int minExactMatches = 3,
   }) async {
     try {
-      Query<Map<String, dynamic>> query = _db
+      Query> query = _db
           .collection('users')
-          .where('accountStatus', isEqualTo: 'active')
+          .where('accountStatus', whereIn: ['active', 'Active'])
           .where('isAvailable', isEqualTo: true)
           .where('sellerCategory', isEqualTo: buyerCategory);
 
@@ -117,7 +117,7 @@ class SmartMatchingService {
 
       final snapshot = await query.get();
 
-      final List<Map<String, dynamic>> rawDocs = snapshot.docs
+      final List> rawDocs = snapshot.docs
           .map(
             (doc) => <String, dynamic>{
               'id': doc.id,
@@ -131,7 +131,8 @@ class SmartMatchingService {
           ? rawDocs.where((item) => item['id'] != buyerId).toList()
           : rawDocs;
 
-      final List<Map<String, dynamic>> scoredSellers = [];
+      final List> exactMatches = [];
+      final List> fallbackCandidates = [];
 
       for (final item in filteredDocs) {
         final UserModel seller = item['model'] as UserModel;
@@ -145,19 +146,9 @@ class SmartMatchingService {
             )
             .length;
 
-        if (requiredSkills.isNotEmpty && matchedSkillsCount == 0) {
-          continue;
-        }
-
-        final double skillScore = requiredSkills.isNotEmpty
-            ? (matchedSkillsCount / requiredSkills.length) * 50.0
-            : 50.0;
-
         final int trustScore = ((raw['trustScore'] ?? seller.trustScore) as num)
             .toInt()
-            .clamp(0, 100)
-            .toInt();
-
+            .clamp(0, 100);
         final double trustWeight = (trustScore / 100.0) * 30.0;
 
         final int completedTasks =
@@ -167,84 +158,103 @@ class SmartMatchingService {
                         0)
                     as num)
                 .toInt();
-
         final double experienceWeight =
             (completedTasks.clamp(0, 15).toDouble() / 15.0) * 20.0;
 
+        final double skillScore = requiredSkills.isNotEmpty
+            ? (matchedSkillsCount / requiredSkills.length) * 50.0
+            : 50.0;
+
         final double finalScore = skillScore + trustWeight + experienceWeight;
 
-        scoredSellers.add({'seller': seller, 'score': finalScore});
-      }
-
-      scoredSellers.sort(
-        (a, b) => (b['score'] as double).compareTo(a['score'] as double),
-      );
-
-      const double scoreBandTolerance = 6.0;
-      final List<UserModel> finalMatchedList = [];
-      final int rotationSeed = DateTime.now().hour + DateTime.now().day;
-
-      int i = 0;
-
-      while (i < scoredSellers.length) {
-        final double anchorScore = scoredSellers[i]['score'] as double;
-        final List<UserModel> bandGroup = [];
-
-        while (i < scoredSellers.length &&
-            (anchorScore - (scoredSellers[i]['score'] as double)).abs() <=
-                scoreBandTolerance) {
-          bandGroup.add(scoredSellers[i]['seller'] as UserModel);
-          i++;
-        }
-
-        if (bandGroup.length > 1) {
-          final int shift = rotationSeed % bandGroup.length;
-          final rotated = [
-            ...bandGroup.sublist(shift),
-            ...bandGroup.sublist(0, shift),
-          ];
-          finalMatchedList.addAll(rotated);
+        if (requiredSkills.isEmpty || matchedSkillsCount > 0) {
+          exactMatches.add({
+            'seller': seller,
+            'score': finalScore,
+            'isFallback': false,
+          });
         } else {
-          finalMatchedList.addAll(bandGroup);
+          // 0 matched skills -> candidate for fallback (Trust + Experience only)
+          fallbackCandidates.add({
+            'seller': seller,
+            'score': trustWeight + experienceWeight,
+            'isFallback': true,
+          });
         }
       }
 
-      return finalMatchedList;
+      List> sortAndRotate(List> list) {
+        list.sort(
+          (a, b) => (b['score'] as double).compareTo(a['score'] as double),
+        );
+
+        const double scoreBandTolerance = 6.0;
+        final List> result = [];
+        final int rotationSeed = DateTime.now().hour + DateTime.now().day;
+
+        int i = 0;
+        while (i < list.length) {
+          final double anchorScore = list[i]['score'] as double;
+          final List> bandGroup = [];
+
+          while (i < list.length &&
+              (anchorScore - (list[i]['score'] as double)).abs() <=
+                  scoreBandTolerance) {
+            bandGroup.add(list[i]);
+            i++;
+          }
+
+          if (bandGroup.length > 1) {
+            final int shift = rotationSeed % bandGroup.length;
+            result.addAll([
+              ...bandGroup.sublist(shift),
+              ...bandGroup.sublist(0, shift),
+            ]);
+          } else {
+            result.addAll(bandGroup);
+          }
+        }
+        return result;
+      }
+
+      final combined = sortAndRotate(exactMatches);
+
+      if (combined.length < minExactMatches && fallbackCandidates.isNotEmpty) {
+        final rotatedFallback = sortAndRotate(fallbackCandidates);
+        final int needed = minExactMatches - combined.length;
+        combined.addAll(rotatedFallback.take(needed));
+      }
+
+      return List<SmartMatchResult>.generate(combined.length, (index) {
+        final entry = combined[index];
+        return SmartMatchResult(
+          seller: entry['seller'] as UserModel,
+          score: entry['score'] as double,
+          rank: index + 1,
+          isFallback: entry['isFallback'] as bool,
+        );
+      });
     } catch (e, stackTrace) {
-      debugPrint('getSmartMatchedSellers error: $e');
+      debugPrint('getSmartMatchedSellersWithDetails error: $e');
       debugPrintStack(stackTrace: stackTrace);
       rethrow;
     }
   }
 
-  /// Violation Case 1: Buyer paid via ARAH but did not submit a review -> 2-month suspension.
-  Future<void> penalizeBuyerMissingReview({
-    required String buyerId,
-    required String orderId,
+  /// Backward-compatible wrapper returning only the ordered sellers.
+  Future<List<UserModel>> getSmartMatchedSellers({
+    required String buyerCategory,
+    required List<String> requiredSkills,
+    String? buyerId,
   }) async {
-    final Timestamp suspendedUntil = Timestamp.fromDate(
-      DateTime.now().add(const Duration(days: 60)),
+    final results = await getSmartMatchedSellersWithDetails(
+      buyerCategory: buyerCategory,
+      requiredSkills: requiredSkills,
+      buyerId: buyerId,
     );
-
-    await _db.collection('users').doc(buyerId).update({
-      'accountStatus': 'suspended',
-      'suspensionReason': 'missing_review_after_payment',
-      'suspendedOrderId': orderId,
-      'suspendedAt': FieldValue.serverTimestamp(),
-      'suspendedUntil': suspendedUntil,
-      'appealStatus': 'none',
-    });
-
-    try {
-      await _firestoreService.createNotification(
-        userId: buyerId,
-        title: 'Account Temporarily Suspended',
-        body:
-            'Your account has been suspended for 2 months due to missing review after payment. You can submit an appeal after the suspension period.',
-        type: 'violation',
-      );
-    } catch (_) {}
+    return results.map((r) => r.seller).toList();
   }
+
 
   /// Violation Case 2: Buyer & Seller bypass review + in-app payment for off-platform deal
   /// -> Both Trust Scores reset to 0 and both accounts suspended for 2 months.
