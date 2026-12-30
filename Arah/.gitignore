@@ -45,4 +45,4 @@ app.*.map.json
 /android/app/release
 
 node_modules/
-Arah/functions/lib/
+/functions/lib/
