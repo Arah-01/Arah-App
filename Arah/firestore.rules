@@ -2,12 +2,21 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Escrow Orders: Buyer aur Seller sirf apna order READ kar sakte hain.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    // Escrow Orders: Buyer, Seller, aur Admin READ kar sakte hain.
     // Client-side CREATE / UPDATE / DELETE completely blocked.
     match /escrow_orders/{orderId} {
-      allow read: if request.auth != null && (
+      allow read: if isSignedIn() && (
         request.auth.uid == resource.data.buyerId ||
-        request.auth.uid == resource.data.sellerId
+        request.auth.uid == resource.data.sellerId ||
+        isAdmin()
       );
       allow write: if false;
     }
@@ -17,10 +26,21 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Seller Payout Accounts: Sirf owner READ kar sakta hai, write backend-only
+    // Idempotency Keys (createEscrowOrder / releasePayout / refundOrder locks): Sirf backend access
+    match /idempotency_keys/{keyId} {
+      allow read, write: if false;
+    }
+
+    // Seller Payout Accounts: Sirf owner ya Admin READ kar sakta hai, write backend-only
     match /seller_payout_accounts/{sellerId} {
-      allow read: if request.auth != null && request.auth.uid == sellerId;
+      allow read: if isSignedIn() && (
+        request.auth.uid == sellerId ||
+        isAdmin()
+      );
       allow write: if false;
     }
+
+    // Agar repo/main ki existing firestore.rules mein users / tasks / chats jaise
+    // collections ke rules hain, toh unhe yahan isi match block ke andar merge rakhein.
   }
 }
