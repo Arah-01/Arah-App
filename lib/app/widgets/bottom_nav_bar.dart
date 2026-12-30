@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:provider/provider.dart';
+import '../../provider/user_provider.dart';
 import '../../screens/home/home_screen.dart';
 import '../../screens/home/seller_home_screen.dart';
 import '../../screens/orders/my_orders_screen.dart';
@@ -26,6 +28,11 @@ class ArahBottomNavBar extends StatelessWidget {
   void _navigate(int index, BuildContext context) {
     if (index == currentIndex) return;
 
+    // A caller may ask for seller navigation for a user who is not (or is no
+    // longer) eligible, e.g. while they finish an existing order.
+    final sellerNav =
+        isSeller && context.read<UserProvider>().canUseSellerScreens;
+
     Widget screen;
     switch (index) {
       case 0:
@@ -34,19 +41,19 @@ class ArahBottomNavBar extends StatelessWidget {
           context,
           MaterialPageRoute(
             builder: (_) =>
-                isSeller ? const SellerHomeScreen() : const BuyerHomeScreen(),
+                sellerNav ? const SellerHomeScreen() : const BuyerHomeScreen(),
           ),
           (route) => false,
         );
         return;
       case 1:
-        screen = MyOrdersScreen(isSeller: isSeller);
+        screen = MyOrdersScreen(isSeller: sellerNav);
         break;
       case 2:
-        screen = ChatListScreen(isSeller: isSeller);
+        screen = ChatListScreen(isSeller: sellerNav);
         break;
       case 3:
-        screen = UserProfileScreen(isSeller: isSeller);
+        screen = UserProfileScreen(isSeller: sellerNav);
         break;
       default:
         return;

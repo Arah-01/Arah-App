@@ -14,6 +14,7 @@ import 'attachment_message.dart';
 import '../../provider/user_provider.dart';
 import '../../services/firestore_service.dart';
 import '../../services/storage_service.dart';
+import '../../utils/payment_wording.dart';
 import 'widgets/chat_widgets.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -393,7 +394,7 @@ final error = AttachmentRules.validate(
         ),
         content: Text(
           'This will assign "${widget.taskTitle}" to ${widget.otherUserName}. '
-          'It will move to your Orders page, where you\'ll pay to fund escrow before work begins.',
+          'It will move to your Orders page. Payment is not available in the app yet.',
           style: TextStyle(color: MT.textSecondary, height: 1.5),
         ),
         actions: [
@@ -446,7 +447,7 @@ final error = AttachmentRules.validate(
         id: '',
         senderId: buyerId,
         content:
-            '✅ Task assigned to $sellerName! Head to your Orders page to fund escrow and track progress.',
+            '✅ Task assigned to $sellerName! Track progress on your Orders page. Payment is not available yet.',
         type: MessageType.text,
         timestamp: DateTime.now(),
         isRead: false,
@@ -1190,7 +1191,7 @@ final error = AttachmentRules.validate(
 
   Widget _buildTextBubble(Message message, bool isMe, bool tail) {
     return ChatTextBubble(
-      text: message.content,
+      text: displayChatText(message.content),
       timestamp: message.timestamp,
       isMe: isMe,
       isEdited: message.isEdited,

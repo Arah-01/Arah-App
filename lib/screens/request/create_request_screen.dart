@@ -10,6 +10,7 @@ import '../../provider/request_provider.dart';
 import '../../provider/user_provider.dart';
 import 'package:country_picker/country_picker.dart';
 import '../../data/categories.dart';
+import '../../utils/deadline_options.dart';
 
 class CreateRequestScreen extends StatefulWidget {
   const CreateRequestScreen({super.key});
@@ -121,7 +122,10 @@ class _CreateRequestScreenState extends State<CreateRequestScreen> {
       experience: _selectedExperience!,
       tags: tags,
       price: _priceCtrl.text.trim(),
-      deadline: _selectedDate,
+      deadline: DeadlineOptions.resolve(
+        _selectedDeadline,
+        customDate: _selectedDate,
+      ),
       notes: _notesCtrl.text.trim(),
     );
 

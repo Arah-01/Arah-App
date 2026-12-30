@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:provider/provider.dart';
 import '../../app/brand/arah_logo.dart';
+import '../../app/widgets/account_status_banner.dart';
 import '../../app/theme/midnight_scope.dart';
 import '../../app/theme/midnight_teal.dart';
 import '../../app/widgets/brand/arah_task_card.dart';
@@ -35,6 +36,7 @@ import 'widgets/buyer_home_widgets.dart'
         buyerHPad;
 import 'widgets/seller_home_widgets.dart';
 import '../chat/chat_screen.dart';
+import '../profile/user_profile_screen.dart';
 
 class SellerHomeScreen extends StatefulWidget {
   const SellerHomeScreen({super.key});
@@ -83,6 +85,11 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final userProvider = context.watch<UserProvider>();
+    // Last line of defence: whatever route led here, an ineligible user gets
+    // the Buyer home instead of the seller feed.
+    if (userProvider.uid.isNotEmpty && !userProvider.canUseSellerScreens) {
+      return const BuyerHomeScreen();
+    }
     final homeProvider = context.watch<HomeProvider>();
     final unread =
         context.select<NotificationProvider, int>((p) => p.unreadCount);
@@ -140,6 +147,7 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
+                  const SliverToBoxAdapter(child: AccountStatusBanner()),
                   SliverToBoxAdapter(
                     child: SellerHomeHeader(
                       firstName: firstName,
@@ -175,7 +183,16 @@ class _SellerHomeScreenState extends State<SellerHomeScreen> {
                     ),
                   ),
                   SliverToBoxAdapter(
-                    child: SellerPeopleResults(controller: _userSearch),
+                    child: SellerPeopleResults(
+                      controller: _userSearch,
+                      onUserTap: (user) => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              OtherUserProfileScreen(user: user, isSeller: true),
+                        ),
+                      ),
+                    ),
                   ),
                   SliverToBoxAdapter(
                     child: BuyerCategoryChips(

@@ -4,13 +4,13 @@ import 'package:flutter/material.dart';
 class ProfileImageViewer extends StatelessWidget {
   final File? profileImage;
   final String? photoUrl;
-  final VoidCallback onChangePhoto;
+  final VoidCallback? onChangePhoto;
 
   const ProfileImageViewer({
     super.key,
     this.profileImage,
     this.photoUrl,
-    required this.onChangePhoto,
+    this.onChangePhoto,
   });
 
   @override
@@ -46,6 +46,7 @@ class ProfileImageViewer extends StatelessWidget {
             ),
           ),
 
+          if (onChangePhoto != null)
           Positioned(
             left: 20,
             right: 20,
@@ -53,7 +54,7 @@ class ProfileImageViewer extends StatelessWidget {
             child: ElevatedButton.icon(
               onPressed: () {
                 Navigator.pop(context);
-                onChangePhoto();
+                onChangePhoto!();
               },
               icon: const Icon(Icons.camera_alt),
               label: const Text("Change Photo"),

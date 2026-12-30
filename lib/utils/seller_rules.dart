@@ -1,6 +1,6 @@
 /// Single source of truth for who may sell (offer services) on ARAH.
 ///
-/// Business rule (per the Version 1.0 MVP task list):
+/// Business rule:
 ///   • Ages [minAge]–[maxAge] (inclusive) may be a Seller or "Both".
 ///   • Anyone above [maxAge] — or below [minAge] — may NOT sell.
 ///   • Buyers are never restricted by this rule.
@@ -8,17 +8,12 @@
 /// Every place that grants or keeps selling ability (Profile Setup,
 /// Settings → Change Workspace, workspace switching, app start-up) must go
 /// through this file so the rule can only drift in one place.
-///
-/// NOTE: before this file existed the code enforced the opposite rule
-/// ("must be 23 or older"). If the product owner confirms that was the
-/// intended rule, flip [minAge]/[maxAge] here and the explanations below —
-/// nothing else needs to change.
 enum SellerEligibility { eligible, tooYoung, tooOld, unknownAge }
 
 class SellerRules {
   SellerRules._();
 
-  static const int minAge = 15;
+  static const int minAge = 18;
   static const int maxAge = 23;
 
   /// True for the two roles that allow offering services.

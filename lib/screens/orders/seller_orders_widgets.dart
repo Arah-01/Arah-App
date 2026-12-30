@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../app/theme/midnight_teal.dart';
 import '../../app/widgets/brand/arah_motion.dart';
 import '../../provider/order_provider.dart';
+import '../../utils/delivery_rules.dart';
+import '../../utils/payment_rules.dart';
 import '../chat/chat_screen.dart';
 import 'buyer_orders_widgets.dart'
     show BuyerActionButton, BuyerActionStyle, BuyerAvatar;
@@ -15,10 +17,10 @@ import 'buyer_orders_widgets.dart'
 /// The seller-facing journey of an order, in order.
 const List<String> kSellerOrderSteps = [
   'Request',
-  'Payment',
+  'Accepted',
   'In progress',
   'Delivered',
-  'Released',
+  'Completed',
 ];
 
 /// Name of the buyer as the seller should see it.
@@ -90,38 +92,44 @@ class SellerOrderStatus {
     switch (status) {
       case OrderStatus.pendingApproval:
         return const SellerOrderStatus._(
-          label: 'New Request',
-          icon: Icons.mark_email_unread_outlined,
+          label: 'Pending Approval',
+          icon: Icons.hourglass_top_rounded,
           color: MT.champagne,
           step: 1,
-          needsAction: true,
-          hint: 'Review this request and accept or decline it.',
-          noticeTitle: 'Awaiting request approval',
-          notice: 'The buyer needs to accept your request before payment '
-              'can be made.',
+          hint: 'Waiting for buyer approval.',
+          noticeTitle: 'Waiting for buyer approval',
+          notice: 'The buyer needs to accept your request before work can '
+              'begin.',
         );
       case OrderStatus.awaitingPayment:
         return const SellerOrderStatus._(
-          label: 'Awaiting Payment',
+          label: 'Accepted',
           icon: Icons.hourglass_top_rounded,
           color: MT.sage,
           step: 2,
-          hint: 'Accepted. Work starts once the buyer funds escrow.',
-          noticeTitle: 'Waiting for payment',
-          notice: 'The buyer has accepted — waiting for them to fund escrow '
-              'before you start work.',
+          hint: kPaymentAvailable
+              ? "Accepted. Payment isn't verified."
+              : 'Accepted. Payment is temporarily unavailable.',
+          noticeTitle: 'Payment not verified',
+          notice: kPaymentAvailable
+              ? "The buyer has accepted, but payment isn't verified. "
+                  "Don't start work yet."
+              : 'The buyer has accepted, but payment is temporarily '
+                  "unavailable. Don't start work yet.",
         );
       case OrderStatus.inEscrow:
         return const SellerOrderStatus._(
           label: 'In Progress',
-          icon: Icons.lock_outline_rounded,
+          icon: Icons.info_outline_rounded,
           color: MT.champagne,
           step: 3,
           needsAction: true,
-          hint: 'Payment is secured. Deliver the work when it is ready.',
-          noticeTitle: 'Funds held in escrow',
-          notice: 'Payment is securely held and will only be released to you '
-              'once the buyer approves the delivered work.',
+          hint: kDeliveryAvailable
+              ? "Payment can't be verified in the app."
+              : 'Payment not verified. Delivery is temporarily unavailable.',
+          noticeTitle: 'Payment not verified',
+          notice: "The app can't confirm that any money was received or is "
+              'being held for this order.',
         );
       case OrderStatus.delivered:
         return const SellerOrderStatus._(
@@ -129,32 +137,36 @@ class SellerOrderStatus {
           icon: Icons.local_shipping_outlined,
           color: MT.sage,
           step: 4,
-          hint: 'Waiting for the buyer to approve. Funds stay in escrow '
-              'until then.',
+          hint: kPayoutAvailable
+              ? 'Waiting for the buyer to approve.'
+              : kPayoutUnavailableMessage,
           noticeTitle: 'Delivered — awaiting approval',
-          notice: 'The buyer has been notified. Funds stay in escrow until '
-              'they approve.',
+          notice: kPayoutAvailable
+              ? 'Waiting for the buyer to approve. Payment is not verified.'
+              : kPayoutUnavailableMessage,
         );
       case OrderStatus.completed:
         return const SellerOrderStatus._(
-          label: 'Released',
+          label: 'Completed',
           icon: Icons.check_circle_outline_rounded,
           color: MT.sage,
           step: 5,
-          hint: 'Payment released. This order is complete.',
-          noticeTitle: 'Payment released',
-          notice: 'This order is complete and funds have been released.',
+          hint: 'This order is marked completed.',
+          noticeTitle: 'Order completed',
+          notice: 'This order is marked completed. Payment and payout are not '
+              'verified in the app.',
         );
       case OrderStatus.refunded:
         return const SellerOrderStatus._(
-          label: 'Refunded',
-          icon: Icons.replay_rounded,
+          label: 'Refund Unverified',
+          icon: Icons.info_outline_rounded,
           color: MT.error,
           step: 0,
           isProblem: true,
-          hint: 'The buyer was refunded.',
-          noticeTitle: 'Order refunded',
-          notice: 'Escrowed funds were returned to the buyer.',
+          hint: "Recorded as refunded. The refund can't be verified.",
+          noticeTitle: 'Refund not verified',
+          notice: 'This order is recorded as refunded, but the app can\'t '
+              'confirm that any money was returned.',
         );
       case OrderStatus.rejected:
         return const SellerOrderStatus._(
@@ -163,9 +175,9 @@ class SellerOrderStatus {
           color: MT.error,
           step: 0,
           isProblem: true,
-          hint: 'This request was declined before any payment.',
+          hint: 'This request was declined.',
           noticeTitle: 'Request rejected',
-          notice: 'This request was declined before any payment was made.',
+          notice: 'This request was declined.',
         );
       default:
         return SellerOrderStatus._(
@@ -286,22 +298,12 @@ class SellerOrderCard extends StatelessWidget {
   /// Non-null only when the seller can still rate this (completed) order.
   final VoidCallback? onRate;
 
-  /// Accept / decline a new request (only used while pending approval).
-  final VoidCallback onAccept;
-  final VoidCallback onDecline;
-
-  /// An accept / decline call for this order is in flight.
-  final bool busy;
-
   const SellerOrderCard({
     super.key,
     required this.order,
     required this.onOpen,
     required this.onChat,
-    required this.onAccept,
-    required this.onDecline,
     this.onRate,
-    this.busy = false,
   });
 
   @override
@@ -416,8 +418,8 @@ class SellerOrderCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     status.isComplete
-                        ? 'Released ${formatCurrency(order.sellerNetAmount)}'
-                        : 'You receive ${formatCurrency(order.sellerNetAmount)}'
+                        ? 'Payout not verified'
+                        : 'Estimated share ${formatCurrency(order.sellerNetAmount)}'
                             ' after 9% commission',
                     style: MT.label.copyWith(fontSize: 12.5),
                   ),
@@ -477,31 +479,15 @@ class SellerOrderCard extends StatelessWidget {
           onPressed: onOpen,
         );
       case OrderStatus.pendingApproval:
-        return Row(
-          children: [
-            Expanded(
-              child: BuyerActionButton(
-                label: 'Decline',
-                icon: Icons.close_rounded,
-                style: BuyerActionStyle.danger,
-                onPressed: busy ? null : onDecline,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: BuyerActionButton(
-                label: 'Accept',
-                icon: Icons.check_rounded,
-                style: BuyerActionStyle.primary,
-                loading: busy,
-                onPressed: busy ? null : onAccept,
-              ),
-            ),
-          ],
+        return BuyerActionButton(
+          label: 'Waiting for buyer approval',
+          icon: Icons.hourglass_top_rounded,
+          style: BuyerActionStyle.tonal,
+          onPressed: onOpen,
         );
       case OrderStatus.awaitingPayment:
         return BuyerActionButton(
-          label: 'Waiting for payment',
+          label: 'Payment unverified',
           icon: Icons.hourglass_top_rounded,
           style: BuyerActionStyle.tonal,
           onPressed: onOpen,
@@ -519,8 +505,10 @@ class SellerOrderCard extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: BuyerActionButton(
-                label: 'Mark delivered',
-                icon: Icons.local_shipping_outlined,
+                label: kDeliveryAvailable ? 'Mark delivered' : 'View details',
+                icon: kDeliveryAvailable
+                    ? Icons.local_shipping_outlined
+                    : Icons.receipt_long_outlined,
                 style: BuyerActionStyle.primary,
                 onPressed: onOpen,
               ),

@@ -5,6 +5,10 @@ import '../models/user_model.dart';
 import '../models/task_model.dart';
 import 'package:flutter/foundation.dart';
 import '../models/notification_model.dart';
+import '../utils/delivery_rules.dart';
+import '../utils/payment_rules.dart';
+import '../utils/order_rules.dart';
+import '../utils/seller_rules.dart';
 
 class FirestoreService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -375,12 +379,31 @@ Future<List<String>> getBlockedUserIds(String blockerId) async {
   }
 
   Future<String> createOrder(Map<String, dynamic> orderData) async {
+    if (!kDeliveryAvailable && orderData['status'] == 'Delivered') {
+      throw const OrderActionException(kDeliveryUnavailableMessage);
+    }
     final ref = await _db.collection('orders').add(orderData);
     return ref.id;
   }
 
   Future<void> updateOrderStatus(String orderId, String status) async {
+    if (!kDeliveryAvailable && status == 'Delivered') {
+      throw const OrderActionException(kDeliveryUnavailableMessage);
+    }
     await _db.collection('orders').doc(orderId).update({'status': status});
+  }
+
+  /// Throws [SellerRestrictionException] unless [sellerId] passes the seller
+  /// age rule. [message] overrides the default second-person explanation.
+  Future<void> _ensureCanSell(String sellerId, {String? message}) async {
+    final doc = await _db.collection('users').doc(sellerId).get();
+    final data = doc.data();
+    final age = data == null ? null : UserModel.fromMap(data, doc.id).age;
+    final result = SellerRules.check(age);
+    if (result != SellerEligibility.eligible) {
+      throw SellerRestrictionException(
+          message ?? SellerRules.explanation(result));
+    }
   }
 
   /// Atomic: assign task to seller → creates order + updates task status
@@ -394,6 +417,13 @@ Future<List<String>> getBlockedUserIds(String blockerId) async {
     required String taskTitle,
     required String taskPrice,
   }) async {
+    await _ensureCanSell(
+      sellerId,
+      message: 'This user can\'t be assigned. Sellers must be aged '
+          '${SellerRules.minAge}–${SellerRules.maxAge}, confirmed by the date '
+          'of birth on their profile.',
+    );
+
     final batch = _db.batch();
 
     // Update task: set status to in_progress and record sellerId
@@ -438,40 +468,49 @@ Future<List<String>> getBlockedUserIds(String blockerId) async {
     required String sellerId,
     required String sellerName,
   }) async {
-    final batch = _db.batch();
+    await _ensureCanSell(sellerId);
 
-    // Add seller to orderTakers list in task and mark as in_progress
     final taskRef = _db.collection('tasks').doc(task.id);
-    batch.update(taskRef, {
-      'orderTakers': FieldValue.arrayUnion([sellerId]),
-      'orderTakerNames': FieldValue.arrayUnion([sellerName]),
-      'status': 'in_progress',
-      'sellerId': sellerId,
-    });
-
-    // Create order document
-    // In this workflow:
-    // The buyer is the person who created the task (task.buyerId)
-    // The seller is the person taking the order (sellerId)
     final orderRef = _db.collection('orders').doc();
-    batch.set(orderRef, {
-      'title': task.title,
-      'price': task.price,
-      'clientName': task.buyerName, // To the seller, the client is the task creator (buyer)
-      'clientId': task.buyerId,
-      'buyerId': task.buyerId, // Task creator is the buyer
-      'buyerName': task.buyerName,
-      'sellerId': sellerId, // The person taking the order is the seller
-      'sellerName': sellerName,
-      'taskId': task.id,
-      'chatId': '', // No chat associated initially
-      'status': 'PendingApproval',
-      'ratedByBuyer': false,
-      'ratedBySeller': false,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
 
-    await batch.commit();
+    final placed = await _db.runTransaction<bool>((tx) async {
+      // The screen may be stale: only an open task can take an application.
+      final current = await tx.get(taskRef);
+      if (current.data()?['status'] != 'open') return false;
+
+      // Add seller to orderTakers list in task and mark as in_progress
+      tx.update(taskRef, {
+        'orderTakers': FieldValue.arrayUnion([sellerId]),
+        'orderTakerNames': FieldValue.arrayUnion([sellerName]),
+        'status': 'in_progress',
+        'sellerId': sellerId,
+      });
+
+      // Create order document
+      // In this workflow:
+      // The buyer is the person who created the task (task.buyerId)
+      // The seller is the person taking the order (sellerId)
+      tx.set(orderRef, {
+        'title': task.title,
+        'price': task.price,
+        'clientName': task.buyerName, // To the seller, the client is the task creator (buyer)
+        'clientId': task.buyerId,
+        'buyerId': task.buyerId, // Task creator is the buyer
+        'buyerName': task.buyerName,
+        'sellerId': sellerId, // The person taking the order is the seller
+        'sellerName': sellerName,
+        'taskId': task.id,
+        'chatId': '', // No chat associated initially
+        'status': 'PendingApproval',
+        'ratedByBuyer': false,
+        'ratedBySeller': false,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+    if (!placed) {
+      throw const OrderActionException('This task is no longer available.');
+    }
 
     // Notify the task owner/buyer that someone applied to their task.
     await createNotification(
@@ -482,34 +521,125 @@ Future<List<String>> getBlockedUserIds(String blockerId) async {
     );
   }
 
-  /// Accept an order request
-Future<void> acceptOrderRequest(String orderId) async {
-  final orderRef = _db.collection('orders').doc(orderId);
-  final orderSnap = await orderRef.get();
-  final orderData = orderSnap.data();
+  /// Every other order for the same task and buyer as [orderId].
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _otherTaskOrders(
+      String orderId, String taskId, Object? buyerId) async {
+    if (taskId.isEmpty) return [];
+    final snap = await _db
+        .collection('orders')
+        .where('taskId', isEqualTo: taskId)
+        .where('buyerId', isEqualTo: buyerId)
+        .get();
+    return snap.docs.where((d) => d.id != orderId).toList();
+  }
 
-  await orderRef.update({
-    'status': 'AwaitingPayment',
-  });
-
-  // Notify the applicant/seller that their request was accepted.
-  if (orderData != null) {
-    final sellerId = orderData['sellerId'] ?? '';
-    final title = orderData['title'] ?? 'your task';
-    if (sellerId.toString().isNotEmpty) {
+  /// A failed notification must not report a committed decision as failed.
+  Future<void> _notifyDecision(
+      String userId, String title, String body, String type) async {
+    if (userId.isEmpty) return;
+    try {
       await createNotification(
-        userId: sellerId,
-        title: 'Request Accepted',
-        body:
-            'Your request for "$title" has been accepted. Waiting for buyer payment.',
-        type: 'accepted',
+          userId: userId, title: title, body: body, type: type);
+    } catch (e) {
+      debugPrint('order notification failed: $e');
+    }
+  }
+
+  /// Accept an order request (buyer). In one transaction: the order moves to
+  /// AwaitingPayment, the task is assigned to that seller, and the task's
+  /// other pending applications are rejected.
+  ///
+  /// Throws [OrderActionException] or [SellerRestrictionException].
+  Future<void> acceptOrderRequest(String orderId) async {
+    final orderRef = _db.collection('orders').doc(orderId);
+    final orderData = (await orderRef.get()).data();
+    if (orderData == null) {
+      throw const OrderActionException('This application no longer exists.');
+    }
+
+    final applicantId = (orderData['sellerId'] ?? '').toString();
+    final taskId = (orderData['taskId'] ?? '').toString();
+    await _ensureCanSell(
+      applicantId,
+      message: 'This applicant can\'t be accepted. Sellers must be aged '
+          '${SellerRules.minAge}–${SellerRules.maxAge}. You can reject the '
+          'application.',
+    );
+
+    // Queries can't run inside a client transaction, so find the ids first.
+    // Each one is read again inside it.
+    final others =
+        await _otherTaskOrders(orderId, taskId, orderData['buyerId']);
+
+    final rejectedSellers = <String>[];
+    final problem = await _db.runTransaction<String?>((tx) async {
+      rejectedSellers.clear(); // the handler can be retried
+
+      final fresh = await tx.get(orderRef);
+      if (fresh.data()?['status'] != 'PendingApproval') {
+        return 'This application is no longer pending.';
+      }
+
+      final taskRef =
+          taskId.isEmpty ? null : _db.collection('tasks').doc(taskId);
+      if (taskRef != null) {
+        final taskData = (await tx.get(taskRef)).data();
+        if (taskData == null) return 'This task no longer exists.';
+        if (taskData['status'] == 'completed') {
+          return 'This task is already completed.';
+        }
+      }
+
+      final pending = <DocumentReference<Map<String, dynamic>>>[];
+      for (final other in others) {
+        final data = (await tx.get(other.reference)).data();
+        final status = (data?['status'] ?? '').toString();
+        if (OrderRules.isAccepted(status)) {
+          return 'This task is already assigned. You can reject this '
+              'application.';
+        }
+        if (status == 'PendingApproval') {
+          pending.add(other.reference);
+          rejectedSellers.add((data?['sellerId'] ?? '').toString());
+        }
+      }
+
+      // All reads are done; writes start here.
+      tx.update(orderRef, {'status': 'AwaitingPayment'});
+      for (final ref in pending) {
+        tx.update(ref, {'status': 'Rejected'});
+      }
+      if (taskRef != null) {
+        tx.update(taskRef, {'status': 'in_progress', 'sellerId': applicantId});
+      }
+      return null;
+    });
+    if (problem != null) throw OrderActionException(problem);
+
+    final title = orderData['title'] ?? 'your task';
+    await _notifyDecision(
+      applicantId,
+      'Request Accepted',
+      'Your request for "$title" has been accepted. Payment is not available yet.',
+      'accepted',
+    );
+    for (final sellerId in rejectedSellers.toSet()) {
+      // A duplicate application by the accepted seller needs no rejection note.
+      if (sellerId == applicantId) continue;
+      await _notifyDecision(
+        sellerId,
+        'Request Rejected',
+        'Your request for "$title" has been rejected.',
+        'rejected',
       );
     }
   }
-}
 
   /// Buyer pays for the order: funds move into escrow.
   Future<void> payOrder(String orderId) async {
+    if (!kPaymentAvailable) {
+      throw const OrderActionException(kPaymentUnavailableMessage);
+    }
     final orderRef = _db.collection('orders').doc(orderId);
     final orderSnap = await orderRef.get();
     final orderData = orderSnap.data();
@@ -536,6 +666,9 @@ Future<void> acceptOrderRequest(String orderId) async {
 
   /// Seller marks the order as delivered — awaiting buyer approval to release funds.
   Future<void> markOrderDelivered(String orderId) async {
+    if (!kDeliveryAvailable) {
+      throw const OrderActionException(kDeliveryUnavailableMessage);
+    }
     final orderRef = _db.collection('orders').doc(orderId);
     final orderSnap = await orderRef.get();
     final orderData = orderSnap.data();
@@ -563,6 +696,9 @@ Future<void> acceptOrderRequest(String orderId) async {
   /// Buyer approves delivered work: releases escrowed funds (minus platform commission)
   /// to the seller and marks the order + task as completed.
   Future<void> releaseOrderPayment(String orderId, String taskId) async {
+    if (!kPayoutAvailable) {
+      throw const OrderActionException(kPayoutUnavailableMessage);
+    }
     final orderSnap = await _db.collection('orders').doc(orderId).get();
     final orderData = orderSnap.data();
 
@@ -593,6 +729,9 @@ Future<void> acceptOrderRequest(String orderId) async {
   /// Refunds the buyer: returns escrowed funds and frees up the task for reassignment.
   Future<void> refundOrder(String orderId, String taskId,
       {String reason = ''}) async {
+    if (!kRefundAvailable) {
+      throw const OrderActionException(kRefundUnavailableMessage);
+    }
     final orderSnap = await _db.collection('orders').doc(orderId).get();
     final orderData = orderSnap.data();
 
@@ -633,33 +772,73 @@ Future<void> acceptOrderRequest(String orderId) async {
 
 
 
-  /// Reject an order request
+  /// Reject an order request (buyer). In the same transaction, the task is
+  /// reopened (or handed to another live order) if the rejected seller held it.
+  ///
+  /// Throws [OrderActionException] if the application is no longer pending.
   Future<void> rejectOrderRequest(String orderId) async {
     final orderRef = _db.collection('orders').doc(orderId);
-    final orderSnap = await orderRef.get();
-    final orderData = orderSnap.data();
-
-    await orderRef.update({'status': 'Rejected'});
-
-    // Notify the applicant/seller that their request was rejected.
-    if (orderData != null) {
-      final sellerId = orderData['sellerId'] ?? '';
-      final title = orderData['title'] ?? 'your task';
-      if (sellerId.toString().isNotEmpty) {
-        await createNotification(
-          userId: sellerId,
-          title: 'Request Rejected',
-          body: 'Your request for "$title" has been rejected.',
-          type: 'rejected',
-        );
-      }
+    final orderData = (await orderRef.get()).data();
+    if (orderData == null) {
+      throw const OrderActionException('This application no longer exists.');
     }
+
+    final sellerId = (orderData['sellerId'] ?? '').toString();
+    final taskId = (orderData['taskId'] ?? '').toString();
+    final others =
+        await _otherTaskOrders(orderId, taskId, orderData['buyerId']);
+
+    final problem = await _db.runTransaction<String?>((tx) async {
+      final fresh = await tx.get(orderRef);
+      if (fresh.data()?['status'] != 'PendingApproval') {
+        return 'This application is no longer pending.';
+      }
+
+      final taskRef =
+          taskId.isEmpty ? null : _db.collection('tasks').doc(taskId);
+      final taskData =
+          taskRef == null ? null : (await tx.get(taskRef)).data();
+
+      final otherOrders = <({String sellerId, String status})>[];
+      for (final other in others) {
+        final data = (await tx.get(other.reference)).data();
+        if (data == null) continue;
+        otherOrders.add((
+          sellerId: (data['sellerId'] ?? '').toString(),
+          status: (data['status'] ?? '').toString(),
+        ));
+      }
+
+      tx.update(orderRef, {'status': 'Rejected'});
+      if (taskRef != null && taskData != null) {
+        final update = OrderRules.taskUpdateAfterRejection(
+          taskStatus: (taskData['status'] ?? '').toString(),
+          taskSellerId: (taskData['sellerId'] ?? '').toString(),
+          rejectedSellerId: sellerId,
+          otherOrders: otherOrders,
+        );
+        if (update != null) tx.update(taskRef, update);
+      }
+      return null;
+    });
+    if (problem != null) throw OrderActionException(problem);
+
+    final title = orderData['title'] ?? 'your task';
+    await _notifyDecision(
+      sellerId,
+      'Request Rejected',
+      'Your request for "$title" has been rejected.',
+      'rejected',
+    );
   }
 
   /// Complete an order: update order status + task status.
   /// Also stamps `completedAt` so UserStatsService can compute a real
   /// average completion time later (createdAt -> completedAt delta).
   Future<void> completeOrder(String orderId, String taskId) async {
+    if (!kPayoutAvailable) {
+      throw const OrderActionException(kPayoutUnavailableMessage);
+    }
     final orderSnap = await _db.collection('orders').doc(orderId).get();
     final orderData = orderSnap.data();
 
@@ -686,35 +865,108 @@ Future<void> acceptOrderRequest(String orderId) async {
     }
   }
 
-Future<List<UserModel>> searchUsers(String query) async {
-  if (query.isEmpty) return [];
+/// People search.
+///
+/// The old version only ran a prefix query on `nameLower` (so "Hassan" never
+/// found "Ahmed Hassan", and any account without a `nameLower` field was
+/// invisible) and only scanned the collection when that query returned
+/// nothing. Now:
+///  1. a prefix query on `nameLower` (cheap, covers large collections),
+///  2. a normalized contains-match over a (briefly cached) page of users,
+///     matching full name, every word of the name, and the @username,
+///  3. both merged, de-duplicated and ranked (exact → starts-with →
+///     word-start → contains).
+/// A sub-query that fails is skipped; only if every source fails does the
+/// error reach the UI.
+static List<UserModel>? _searchPool;
+static DateTime? _searchPoolAt;
+static const int _searchPoolLimit = 500;
+static const Duration _searchPoolTtl = Duration(minutes: 2);
 
-  final search = query.toLowerCase();
+static String _norm(String v) =>
+    v.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
 
-  final snapshot = await _db
-      .collection('users')
-      .orderBy('nameLower')
-      .startAt([search])
-      .endAt(['$search\uf8ff'])
-      .limit(10)
-      .get();
-
-  var results = snapshot.docs
-      .map((doc) => UserModel.fromMap(doc.data(), doc.id))
-      .toList();
-
-  if (results.isNotEmpty) return results;
-
-  final fallbackSnapshot = await _db.collection('users').limit(200).get();
-
-  results = fallbackSnapshot.docs
-      .map((doc) => UserModel.fromMap(doc.data(), doc.id))
-      .where((user) => user.name.toLowerCase().contains(search))
-      .take(10)
-      .toList();
-
-  return results;
+/// 0 = best match, null = no match.
+static int? _matchRank(UserModel u, String q) {
+  final name = _norm(u.name);
+  final username = _norm(u.username);
+  if (name == q || username == q) return 0;
+  if (name.startsWith(q) || username.startsWith(q)) return 1;
+  if (name.split(' ').any((w) => w.startsWith(q))) return 2;
+  if (name.contains(q) || username.contains(q)) return 3;
+  return null;
 }
+
+Future<List<UserModel>> _loadSearchPool({bool force = false}) async {
+  final at = _searchPoolAt;
+  if (!force &&
+      _searchPool != null &&
+      at != null &&
+      DateTime.now().difference(at) < _searchPoolTtl) {
+    return _searchPool!;
+  }
+  final snap = await _db.collection('users').limit(_searchPoolLimit).get();
+  _searchPool =
+      snap.docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList();
+  _searchPoolAt = DateTime.now();
+  return _searchPool!;
+}
+
+Future<List<UserModel>> searchUsers(String query) async {
+  var q = _norm(query);
+  if (q.startsWith('@')) q = q.substring(1).trim();
+  if (q.isEmpty) return [];
+
+  final found = <String, UserModel>{};
+  var failures = 0;
+
+  // 1. Indexed prefix query.
+  try {
+    final snap = await _db
+        .collection('users')
+        .orderBy('nameLower')
+        .startAt([q])
+        .endAt(['$q\uf8ff'])
+        .limit(25)
+        .get();
+    for (final d in snap.docs) {
+      found[d.id] = UserModel.fromMap(d.data(), d.id);
+    }
+  } catch (e) {
+    failures++;
+    debugPrint('searchUsers prefix query failed: $e');
+  }
+
+  // 2. Contains / any-word / username match (also catches accounts that
+  //    have no `nameLower` field). Retry once with a fresh read if the
+  //    cached pool found nothing, in case someone just signed up.
+  try {
+    var pool = await _loadSearchPool();
+    var hits = pool.where((u) => _matchRank(u, q) != null).toList();
+    if (hits.isEmpty && found.isEmpty) {
+      pool = await _loadSearchPool(force: true);
+      hits = pool.where((u) => _matchRank(u, q) != null).toList();
+    }
+    for (final u in hits) {
+      found.putIfAbsent(u.id, () => u);
+    }
+  } catch (e) {
+    failures++;
+    debugPrint('searchUsers scan failed: $e');
+  }
+
+  if (failures == 2) throw Exception('User search failed');
+
+  final results = found.values.toList()
+    ..sort((a, b) {
+      final ra = _matchRank(a, q) ?? 4;
+      final rb = _matchRank(b, q) ?? 4;
+      if (ra != rb) return ra.compareTo(rb);
+      return _norm(a.name).compareTo(_norm(b.name));
+    });
+  return results.take(20).toList();
+}
+
   /// Reassign: delete order + reset task status to "open", clear sellerId
   Future<void> reassignTask(String orderId, String taskId) async {
     final batch = _db.batch();

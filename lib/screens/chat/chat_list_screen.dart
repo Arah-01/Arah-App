@@ -9,6 +9,7 @@ import '../../app/widgets/bottom_nav_bar.dart';
 import '../../models/chat_room_model.dart';
 import '../../provider/user_provider.dart';
 import '../../services/firestore_service.dart';
+import '../../utils/payment_wording.dart';
 import 'chat_screen.dart';
 import 'chatbot_screen.dart';
 import 'widgets/chat_widgets.dart';
@@ -190,7 +191,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
     return ChatListTile(
       name: name,
       photoUrl: photoUrl,
-      preview: preview,
+      preview: displayChatText(preview),
       time: timeString,
       unread: unread,
       loadingName: loadingName,

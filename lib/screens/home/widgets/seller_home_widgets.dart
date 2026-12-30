@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../app/theme/midnight_teal.dart';
 import '../../../app/widgets/brand/arah_motion.dart';
 import '../../../app/widgets/smart_match_icon.dart';
+import '../../../models/user_model.dart';
 import '../../../provider/user_search_controller.dart';
 import 'buyer_home_widgets.dart'
     show BuyerAvatar, buyerGreeting, buyerHPad;
@@ -137,8 +138,13 @@ class SellerHomeHeader extends StatelessWidget {
 
 class SellerPeopleResults extends StatelessWidget {
   final UserSearchController controller;
+  final void Function(UserModel user) onUserTap;
 
-  const SellerPeopleResults({super.key, required this.controller});
+  const SellerPeopleResults({
+    super.key,
+    required this.controller,
+    required this.onUserTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -170,9 +176,13 @@ class SellerPeopleResults extends StatelessWidget {
             body = Column(
               children: [
                 for (final u in controller.users)
-                  Padding(
+                  ArahPressable(
+                    onTap: () => onUserTap(u),
+                    borderRadius: BorderRadius.circular(MT.radiusField),
+                    semanticLabel: 'Open ${u.name} profile',
+                    child: Padding(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     child: Row(
                       children: [
                         BuyerAvatar(
@@ -196,8 +206,11 @@ class SellerPeopleResults extends StatelessWidget {
                             ],
                           ),
                         ),
+                        const Icon(Icons.chevron_right_rounded,
+                            size: 20, color: MT.textSecondary),
                       ],
                     ),
+                  ),
                   ),
               ],
             );

@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../services/firestore_service.dart';
+import '../utils/delivery_rules.dart';
+import '../utils/order_rules.dart';
 
 /// Platform commission taken out of every released payment (9%).
 const double kPlatformCommissionRate = 0.09;
@@ -173,6 +177,9 @@ class OrderProvider with ChangeNotifier {
 
   final FirestoreService _firestoreService = FirestoreService();
 
+  StreamSubscription<QuerySnapshot>? _activeSub;
+  StreamSubscription<QuerySnapshot>? _completedSub;
+
   bool get isLoading => _isLoading;
   List<OrderModel> get activeOrders => _activeOrders;
   List<OrderModel> get completedOrders => _completedOrders;
@@ -194,7 +201,12 @@ class OrderProvider with ChangeNotifier {
         ? _firestoreService.fetchSellerOrders(uid, OrderStatus.history)
         : _firestoreService.fetchUserOrders(uid, OrderStatus.history);
 
-    activeStream.listen((snap) {
+    // Drop the previous listeners, or buyer and seller results would keep
+    // overwriting each other after a switch.
+    _activeSub?.cancel();
+    _completedSub?.cancel();
+
+    _activeSub = activeStream.listen((snap) {
       _activeOrders = snap.docs
           .map((d) =>
               OrderModel.fromMap(d.data() as Map<String, dynamic>, d.id))
@@ -209,7 +221,7 @@ class OrderProvider with ChangeNotifier {
       notifyListeners();
     });
 
-    completedStream.listen((snap) {
+    _completedSub = completedStream.listen((snap) {
       _completedOrders = snap.docs
           .map((d) =>
               OrderModel.fromMap(d.data() as Map<String, dynamic>, d.id))
@@ -241,6 +253,10 @@ class OrderProvider with ChangeNotifier {
 
   /// Seller marks the work as delivered, awaiting buyer approval.
   Future<void> markDelivered(String orderId) async {
+    // Refuse before any write, so no status, timestamp or notification.
+    if (!kDeliveryAvailable) {
+      throw const OrderActionException('Delivery is temporarily unavailable.');
+    }
     try {
       await _firestoreService.markOrderDelivered(orderId);
     } catch (e) {
@@ -285,6 +301,7 @@ class OrderProvider with ChangeNotifier {
       await _firestoreService.acceptOrderRequest(orderId);
     } catch (e) {
       debugPrint('acceptOrder error: $e');
+      rethrow;
     }
   }
 
@@ -294,6 +311,7 @@ class OrderProvider with ChangeNotifier {
       await _firestoreService.rejectOrderRequest(orderId);
     } catch (e) {
       debugPrint('rejectOrder error: $e');
+      rethrow;
     }
   }
 
@@ -326,6 +344,7 @@ class OrderProvider with ChangeNotifier {
       );
     } catch (e) {
       debugPrint('saveRating error: $e');
+      rethrow;
     }
   }
 }

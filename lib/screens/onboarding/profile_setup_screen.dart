@@ -164,7 +164,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
       return;
     }
 
-    // Seller age rule (15–23). Not eligible → explain, and only continue
+    // Seller age rule (18–23). Not eligible → explain, and only continue
     // if the user accepts becoming a Buyer. UserProvider.completeRegistration
     // enforces the same rule again, so this can't be skipped.
     String? roleOverride;

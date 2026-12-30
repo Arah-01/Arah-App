@@ -8,18 +8,53 @@ import '../../app/widgets/brand/arah_ui.dart';
 class ContactUsScreen extends StatelessWidget {
   const ContactUsScreen({super.key});
 
-  Future<void> _openLink(BuildContext context, String url) async {
-    final uri = Uri.parse(url);
-
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(
-        uri,
-        mode: LaunchMode.platformDefault,
-      );
-    } else if (context.mounted) {
-      arahShowToast(context, "Couldn't open that link.", isError: true);
+  static const String _supportEmail = 'insidearah@gmail.com';
+  static const String _linkedinCompanyUrl =
+   'https://www.linkedin.com/company/arah-official/home/?viewAsMember=true';
+  /// Launches [uri] directly instead of gating on `canLaunchUrl`, which
+  /// returns false on Android 11+ / iOS unless the scheme is declared in the
+  /// manifest / Info.plist, even when a handler exists. Any failure
+  /// (false return or platform exception) shows a toast.
+  Future<void> _launch(
+    BuildContext context,
+    Uri uri, {
+    LaunchMode mode = LaunchMode.platformDefault,
+    String errorMessage = "Couldn't open that link.",
+  }) async {
+    var launched = false;
+    try {
+      launched = await launchUrl(uri, mode: mode);
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched && context.mounted) {
+      arahShowToast(context, errorMessage, isError: true);
     }
   }
+
+  Future<void> _openLink(BuildContext context, String url) =>
+      _launch(context, Uri.parse(url));
+
+  /// Opens a new compose screen addressed to the support email. The Uri is
+  /// built with the constructor so the address is encoded correctly.
+  /// No subject/body template exists in the project, so none is added.
+Future<void> _openEmail(BuildContext context) async {
+  final uri = Uri.https(
+    'mail.google.com',
+    '/mail/',
+    {
+      'view': 'cm',
+      'to': _supportEmail,
+    },
+  );
+
+  await _launch(
+    context,
+    uri,
+    mode: LaunchMode.externalApplication,
+    errorMessage: 'Could not open Gmail. Email: $_supportEmail',
+  );
+}
 
   @override
   Widget build(BuildContext context) {
@@ -52,9 +87,8 @@ class ContactUsScreen extends StatelessWidget {
                     _ChannelTile(
                       icon: Icons.email_outlined,
                       title: 'Support Email',
-                      subtitle: 'insidearah@gmail.com',
-                      onTap: () =>
-                          _openLink(context, 'mailto:insidearah@gmail.com'),
+                      subtitle: _supportEmail,
+                      onTap: () => _openEmail(context),
                     ),
                     const SizedBox(height: MT.s12),
                     _ChannelTile(
@@ -68,9 +102,8 @@ class ContactUsScreen extends StatelessWidget {
                     _ChannelTile(
                       icon: Icons.work_outline,
                       title: 'LinkedIn',
-                      subtitle: 'Disha Sharma',
-                      onTap: () =>
-                          _openLink(context, 'https://linkedin.com'),
+                      subtitle: 'ARAH',
+                      onTap: () => _openLink(context, _linkedinCompanyUrl),
                     ),
                   ],
                 ),

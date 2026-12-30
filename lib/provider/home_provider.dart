@@ -18,6 +18,13 @@ class HomeProvider with ChangeNotifier {
 
   final FirestoreService _firestoreService = FirestoreService();
 
+  // Deadlines of tasks this session has already loaded. A task leaves the open
+  // feed once an order starts, so they are kept here. No extra reads.
+  final Map<String, DateTime> _seenDeadlines = {};
+
+  /// Null when the task was never loaded in this session or has no deadline.
+  DateTime? deadlineFor(String taskId) => _seenDeadlines[taskId];
+
   // ─── Getters ───────────────────────────────────────────────────────────────
 
   String get selectedCategory => _selectedCategory;
@@ -62,6 +69,10 @@ class HomeProvider with ChangeNotifier {
     _taskSubscription = stream.listen(
       (tasks) {
         _firestoreTasks = tasks;
+        for (final task in tasks) {
+          final deadline = task.deadline;
+          if (deadline != null) _seenDeadlines[task.id] = deadline;
+        }
         _isLoadingTasks = false;
         _hasLoadError = false;
         notifyListeners();

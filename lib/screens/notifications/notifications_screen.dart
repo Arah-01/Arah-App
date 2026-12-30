@@ -6,11 +6,16 @@ import '../../app/theme/midnight_scope.dart';
 import '../../app/theme/midnight_teal.dart';
 import '../../models/notification_model.dart';
 import '../../provider/notification_provider.dart';
+import '../../provider/order_provider.dart';
 import '../../provider/user_provider.dart';
+import '../../utils/order_rules.dart';
+import '../../utils/payment_wording.dart';
 
 import '../chat/chat_list_screen.dart';
 import '../chat/chat_screen.dart';
 import '../orders/my_orders_screen.dart';
+import '../profile/contact_us_screen.dart';
+import '../profile/user_profile_screen.dart';
 import 'notification_widgets.dart';
 
 class NotificationsScreen extends StatelessWidget {
@@ -31,11 +36,11 @@ class NotificationsScreen extends StatelessWidget {
       case 'task_update':
         return Icons.update;
       case 'payment':
-        return Icons.lock_outline;
+        return Icons.info_outline;
       case 'delivered':
         return Icons.local_shipping_outlined;
       case 'released':
-        return Icons.payments_outlined;
+        return Icons.info_outline;
       case 'refunded':
         return Icons.replay_outlined;
       default:
@@ -46,7 +51,6 @@ class NotificationsScreen extends StatelessWidget {
   Color _colorForType(String type) {
     switch (type) {
       case 'accepted':
-      case 'released':
         return MT.sage;
       case 'rejected':
       case 'refunded':
@@ -54,8 +58,6 @@ class NotificationsScreen extends StatelessWidget {
       case 'task_update':
       case 'delivered':
         return MT.champagne;
-      case 'payment':
-        return MT.sage;
       default:
         return MT.champagne;
     }
@@ -76,13 +78,17 @@ class NotificationsScreen extends StatelessWidget {
       case 'task_update':
         return 'Task update';
       case 'payment':
-        return 'Payment';
+        return 'Payment status';
       case 'delivered':
         return 'Delivered';
       case 'released':
-        return 'Released';
+        return 'Order update';
       case 'refunded':
-        return 'Refunded';
+        return 'Refund status';
+      case 'review':
+        return 'Review';
+      case 'violation':
+        return 'Account notice';
       default:
         return 'Notification';
     }
@@ -122,8 +128,9 @@ class NotificationsScreen extends StatelessWidget {
         .read<NotificationProvider>()
         .readNotification(notification.id);
 
-    final isSeller =
-        context.read<UserProvider>().currentMode == 'Seller';
+    final userProvider = context.read<UserProvider>();
+    // allowedMode (not the raw currentMode) applies the seller age rule.
+    final isSeller = userProvider.allowedMode == 'Seller';
 
     switch (notification.type) {
       case 'message':
@@ -169,6 +176,14 @@ class NotificationsScreen extends StatelessWidget {
       case 'delivered':
       case 'released':
       case 'refunded':
+        // Someone who can no longer sell must still be able to finish the
+        // orders they already have.
+        if (!userProvider.canSell &&
+            OrderRules.isSellerSideNotification(
+                notification.type, notification.title)) {
+          _openExistingSellerWork(context, userProvider.uid);
+          return;
+        }
         Navigator.push(
           context,
           MaterialPageRoute(
@@ -179,9 +194,40 @@ class NotificationsScreen extends StatelessWidget {
         );
         break;
 
+      case 'review':
+        // Received reviews are listed on the profile.
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => UserProfileScreen(isSeller: isSeller),
+          ),
+        );
+        break;
+
+      case 'violation':
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const ContactUsScreen()),
+        );
+        break;
+
       default:
         break;
     }
+  }
+
+  /// Shows the seller's existing orders, then puts the shared order lists
+  /// back to the buyer side.
+  Future<void> _openExistingSellerWork(BuildContext context, String uid) async {
+    final orders = context.read<OrderProvider>();
+    final navigator = Navigator.of(context);
+    orders.subscribeToOrders(uid, isSeller: true);
+    await navigator.push(
+      MaterialPageRoute(
+        builder: (_) => const MyOrdersScreen(isSeller: true),
+      ),
+    );
+    orders.subscribeToOrders(uid, isSeller: false);
   }
 
   @override
@@ -320,6 +366,13 @@ class NotificationsScreen extends StatelessWidget {
         final notification = item as NotificationModel;
         final isMessage = notification.type == 'message';
 
+        // Display only: the stored notification is never changed.
+        final shown = displayNotificationText(
+          type: notification.type,
+          title: notification.title,
+          message: notification.message,
+        );
+
         String displayMessage;
         if (isMessage) {
           final sender = notification.senderName ?? 'User';
@@ -328,7 +381,7 @@ class NotificationsScreen extends StatelessWidget {
               ? 'You have $count new messages from $sender'
               : 'You have a new message from $sender';
         } else {
-          displayMessage = notification.message;
+          displayMessage = shown.message;
         }
 
         return NotificationCard(
@@ -336,7 +389,7 @@ class NotificationsScreen extends StatelessWidget {
           icon: _iconForType(notification.type),
           accent: _colorForType(notification.type),
           categoryLabel: _labelForType(notification.type),
-          title: isMessage ? 'New Messages' : notification.title,
+          title: isMessage ? 'New Messages' : shown.title,
           message: displayMessage,
           timestamp: _formatTimestamp(notification.createdAt),
           isUnread: !notification.isRead,

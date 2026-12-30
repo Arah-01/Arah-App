@@ -5,68 +5,267 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../app/widgets/long_term_eligibility_card.dart';
+import '../orders/order_phase_widgets.dart' show PreviewNotice;
 import '../../app/theme/midnight_scope.dart';
 import '../../app/theme/midnight_teal.dart';
 import '../../app/widgets/bottom_nav_bar.dart';
 import '../../app/widgets/brand/arah_motion.dart';
+import '../../models/rating_feedback_model.dart';
 import '../../provider/order_provider.dart';
 import '../../provider/user_provider.dart';
+import '../../models/user_model.dart';
+import '../../services/firestore_service.dart';
+import '../../services/user_stats_service.dart';
+import '../chat/chat_screen.dart';
+import '../../utils/seller_rules.dart';
 import '../orders/my_orders_screen.dart';
 import 'edit_profile_screen.dart';
 import 'profile_image_viewer.dart';
 import 'settings_screen.dart';
+import 'widgets/proofprint_widgets.dart';
 
-/// ARAH Profile screen — Midnight Teal, editorial layout.
+enum _ProfileTab { projects, reviews, about }
+
+/// ARAH Profile — Proofprint design.
 ///
-/// Every value comes from the existing [UserProvider] / [OrderProvider], and
-/// a section is rendered only when it has something real to show. The cover
-/// photo is chosen by the user ([UserProvider.pickAndUploadCover]).
+/// Layout (top to bottom), matching the approved reference:
+///   header (orbiting avatar, name, @handle, bio line, role/level chips)
+///   → "Your Proofprint" card (Trust Score seal · feedback · completed tasks)
+///   → "Your Skills" card → "Growth Journey" card
+///   → Projects / Reviews / About tabs
+///   → pinned action bar (My Orders · Edit Profile) above the bottom nav.
 ///
-///   1. Header      — user-chosen cover, round avatar, name, @username,
-///                    role · age · country
-///   2. Stats band  — completed, active orders, rating
-///   3. Completion  — only while the profile is incomplete
-///   4. About, Details, Skills
-///   5. Performance — trust score, response rate, avg. completion
-///   6. Links       — portfolio, GitHub, LinkedIn
-///
-/// Editing, profile-photo upload, image viewer and bottom-nav routing are the
-/// existing flows, unchanged.
+/// All values come from [UserProvider] / [OrderProvider]; nothing is mocked.
 class UserProfileScreen extends StatefulWidget {
   final bool isSeller;
-  const UserProfileScreen({super.key, this.isSeller = false});
+
+  /// null → the signed-in user's own (editable) profile.
+  /// non-null → that member's profile, read-only. Data is loaded with this
+  /// user's id, never the signed-in user's.
+  final UserModel? user;
+  const UserProfileScreen({super.key, this.isSeller = false, this.user});
 
   @override
   State<UserProfileScreen> createState() => _UserProfileScreenState();
 }
 
 class _UserProfileScreenState extends State<UserProfileScreen> {
-  static const double _hPad = 24;
+  static const double _hPad = 20;
   static const double _maxWidth = 640;
+  static const List<int> _milestones = [1, 5, 10, 25];
+
+  _ProfileTab _tab = _ProfileTab.projects;
+  final GlobalKey _tabsKey = GlobalKey();
+
+  // Only used when viewing another member.
+  UserModel? _other;
+  List<RatingFeedback> _otherFeedback = const [];
+  bool _otherLoadingFeedback = false;
+  bool _otherFeedbackFailed = false;
+  bool _otherFeedbackLoaded = false;
+  bool _openingChat = false;
+
+  /// True when this screen shows someone else's profile (read-only).
+  bool get _readOnly {
+    final u = widget.user;
+    if (u == null) return false;
+    final me = context.read<UserProvider>().uid;
+    return me.isEmpty || me != u.id;
+  }
 
   @override
   void initState() {
     super.initState();
-    // Refresh system-generated stats every time the Profile tab is opened.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) context.read<UserProvider>().loadStats();
+      if (!mounted) return;
+      if (_readOnly) {
+        _reload();
+        return;
+      }
+      final provider = context.read<UserProvider>();
+      provider.loadStats();
+      provider.loadFeedback();
     });
   }
 
-  // ─── Actions (existing flows) ──────────────────────────────────────────
+  Future<void> _reload() {
+    if (_readOnly) {
+      return Future.wait([_refreshOther(), _loadOtherFeedback()]);
+    }
+    final provider = context.read<UserProvider>();
+    return Future.wait([provider.loadStats(), provider.loadFeedback()]);
+  }
 
-  void _goToEditProfile(BuildContext context) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const EditProfileScreen()),
+  /// Replaces the (possibly partial) search-result model with the member's
+  /// current document, fetched by THEIR id.
+  Future<void> _refreshOther() async {
+    final id = widget.user?.id;
+    if (id == null) return;
+    try {
+      final fresh = await FirestoreService().getUserProfile(id);
+      if (!mounted || fresh == null) return;
+      setState(() => _other = fresh);
+    } catch (_) {
+      // Keep showing the search-result data.
+    }
+  }
+
+  Future<void> _loadOtherFeedback() async {
+    final id = widget.user?.id;
+    if (id == null) return;
+    setState(() {
+      _otherLoadingFeedback = true;
+      _otherFeedbackFailed = false;
+    });
+    try {
+      final items = await UserStatsService().fetchFeedback(id);
+      if (!mounted) return;
+      setState(() {
+        _otherFeedback = items;
+        _otherFeedbackLoaded = true;
+        _otherLoadingFeedback = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _otherFeedbackFailed = true;
+        _otherFeedbackLoaded = true;
+        _otherLoadingFeedback = false;
+      });
+    }
+  }
+
+  Future<void> _openChat() async {
+    final other = _other ?? widget.user;
+    if (_openingChat || other == null) return;
+    final myUid = context.read<UserProvider>().uid;
+    if (myUid.isEmpty) return;
+    setState(() => _openingChat = true);
+    try {
+      final chatId =
+          await FirestoreService().createOrGetChatRoom(myUid, other.id);
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            chatId: chatId,
+            otherUserId: other.id,
+            otherUserName: other.name,
+            isBuyer: !widget.isSeller,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      _snack(context, 'Could not open the chat');
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
+  }
+
+  /// One snapshot of whose profile is on screen. Everything below reads this
+  /// instead of reaching into UserProvider directly.
+  _PV _view(UserProvider up) {
+    if (!_readOnly) {
+      return _PV(
+        name: up.name,
+        username: up.username,
+        bio: up.bio,
+        role: up.role,
+        experienceLevel: up.experienceLevel,
+        sellerCategory: up.sellerCategory,
+        collegeName: up.collegeName,
+        country: up.country,
+        portfolioUrl: up.portfolioUrl,
+        githubUrl: up.githubUrl,
+        linkedinUrl: up.linkedinUrl,
+        isLongTermPaused: up.isLongTermPaused,
+        showVerifiedBadge: up.showVerifiedBadge,
+        isLoadingStats: up.isLoadingStats,
+        statsFailed: up.statsFailed,
+        isUploadingCover: up.isUploadingCover,
+        isPublic: true,
+        photoUrl: up.photoUrl,
+        coverUrl: up.coverUrl,
+        profileImageFile: up.profileImageFile,
+        coverImageFile: up.coverImageFile,
+        tasksCompleted: up.tasksCompleted,
+        trustScore: up.trustScore,
+        ratingCount: up.ratingCount,
+        avgRating: up.avgRating,
+        skills: up.skills,
+        age: up.age,
+        responseRate: up.responseRate,
+        avgCompletionTimeMinutes: up.avgCompletionTimeMinutes,
+        feedback: up.feedback,
+        feedbackLoaded: up.feedbackLoaded,
+        isLoadingFeedback: up.isLoadingFeedback,
+        feedbackFailed: up.feedbackFailed,
+        profileCompletion: up.profileCompletion,
+        missingProfileFields: up.missingProfileFields,
+        loadStats: () => up.loadStats(),
+        loadFeedback: () => up.loadFeedback(),
+      );
+    }
+    final u = _other ?? widget.user!;
+    return _PV(
+      name: u.name,
+      username: u.username,
+      bio: u.bio,
+      role: u.role,
+      experienceLevel: u.experienceLevel,
+      sellerCategory: u.sellerCategory,
+      collegeName: u.collegeName,
+      country: u.country,
+      portfolioUrl: u.portfolioUrl,
+      githubUrl: u.githubUrl,
+      linkedinUrl: u.linkedinUrl,
+      isLongTermPaused: u.isLongTermPaused,
+      showVerifiedBadge: u.username.isNotEmpty &&
+          u.bio.isNotEmpty &&
+          u.skills.isNotEmpty &&
+          u.githubUrl.isNotEmpty,
+      isLoadingStats: false,
+      statsFailed: false,
+      isUploadingCover: false,
+      isPublic: u.isProfilePublic,
+      photoUrl: u.photoUrl,
+      coverUrl: u.coverUrl,
+      profileImageFile: null,
+      coverImageFile: null,
+      tasksCompleted: u.tasksCompleted,
+      trustScore: u.trustScore,
+      ratingCount: u.ratingCount,
+      avgRating: u.avgRating,
+      skills: u.skills,
+      age: null, // private: never shown on someone else's profile
+      responseRate: u.responseRate,
+      avgCompletionTimeMinutes: null,
+      feedback: _otherFeedback,
+      feedbackLoaded: _otherFeedbackLoaded,
+      isLoadingFeedback: _otherLoadingFeedback,
+      feedbackFailed: _otherFeedbackFailed,
+      profileCompletion: 1.0,
+      missingProfileFields: const [],
+      loadStats: _refreshOther,
+      loadFeedback: _loadOtherFeedback,
     );
   }
 
-  void _goToSettings(BuildContext context) {
+  // ─── Actions ───────────────────────────────────────────────────────────
+
+  void _goToEditProfile(BuildContext context) {
+    if (_readOnly) return;
     Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const SettingsScreen()),
-    );
+        context, MaterialPageRoute(builder: (_) => const EditProfileScreen()));
+  }
+
+  void _goToSettings(BuildContext context) {
+    if (_readOnly) return;
+    Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
   }
 
   void _goToOrders(BuildContext context) {
@@ -77,7 +276,44 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     );
   }
 
+  void _snack(BuildContext context, String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: MT.elevated,
+        behavior: SnackBarBehavior.floating,
+        content: Text(message,
+            style: MT.body.copyWith(color: MT.text, fontSize: 14)),
+      ),
+    );
+  }
+
+  /// Share: copies the user's @handle so it can be pasted anywhere.
+  Future<void> _shareHandle(BuildContext context, _PV p) async {
+    final username = p.username.trim();
+    final text = username.isNotEmpty ? '@$username' : p.name.trim();
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!context.mounted) return;
+    _snack(context, 'Copied $text');
+  }
+
+  void _selectTab(_ProfileTab tab, {bool scrollTo = false}) {
+    setState(() => _tab = tab);
+    if (!scrollTo) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _tabsKey.currentContext;
+      if (ctx == null) return;
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.04,
+        duration: arahDuration(ctx, 380),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
   void _showPickerOptions(BuildContext context, {bool cover = false}) {
+    if (_readOnly) return;
     final userProvider = context.read<UserProvider>();
     final messenger = ScaffoldMessenger.of(context);
 
@@ -137,6 +373,15 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                     pick(ImageSource.camera);
                   },
                 ),
+                if (!cover)
+                  _SheetTile(
+                    icon: Icons.landscape_outlined,
+                    label: 'Change cover photo',
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      _showPickerOptions(context, cover: true);
+                    },
+                  ),
               ],
             ),
           ),
@@ -153,7 +398,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     final hasImage =
         profileImage != null || (photoUrl != null && photoUrl.isNotEmpty);
     if (!hasImage) {
-      _showPickerOptions(context);
+      if (!_readOnly) _showPickerOptions(context);
       return;
     }
     Navigator.push(
@@ -162,7 +407,8 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         builder: (_) => ProfileImageViewer(
           profileImage: profileImage,
           photoUrl: photoUrl,
-          onChangePhoto: () => _showPickerOptions(context),
+          onChangePhoto:
+              _readOnly ? null : () => _showPickerOptions(context),
         ),
       ),
     );
@@ -176,25 +422,133 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: MT.elevated,
-          behavior: SnackBarBehavior.floating,
-          content: Text('Could not open link',
-              style: MT.body.copyWith(color: MT.text, fontSize: 14)),
-        ),
-      );
+      _snack(context, 'Could not open link');
     }
+  }
+
+  /// Trust Score details ("View Details"). Real values only.
+  void _showTrustSheet(_PV p) {
+    final ro = _readOnly;
+    final hasActivity = p.tasksCompleted > 0 || p.ratingCount > 0;
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MT.card,
+      showDragHandle: true,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Trust Score', style: MT.title),
+                const SizedBox(height: 10),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      hasActivity ? '${p.trustScore}' : '—',
+                      style: MT.display.copyWith(
+                          fontSize: 44, color: MT.champagne, height: 1),
+                    ),
+                    const SizedBox(width: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text('/ 100', style: MT.caption),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  hasActivity
+                      ? (ro
+                          ? 'Trust Score grows with the ratings received and '
+                              'the tasks completed on ARAH.'
+                          : 'Your Trust Score grows with the ratings you '
+                              'receive and the tasks you complete on ARAH.')
+                      : (ro
+                          ? 'No completed tasks or ratings yet.'
+                          : 'Everyone starts at the beginning. Your first '
+                              'completed task starts your Proofprint — then '
+                              'every rating and task builds it.'),
+                  style: MT.body.copyWith(height: 1.6),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Calculated in the app from completed orders and ratings. '
+                  'It is not server-verified.',
+                  style: MT.caption,
+                ),
+                if (p.isLongTermPaused) ...[
+                  const SizedBox(height: 12),
+                  const PreviewNotice(
+                    message: 'Long-term status is recorded as paused.',
+                  ),
+                ],
+                if (!ro) const LongTermEligibilityCard(),
+                const SizedBox(height: 18),
+                const Divider(height: 1, color: MT.border),
+                _SheetRow(
+                  label: 'Average rating',
+                  value: p.ratingCount > 0
+                      ? '${p.avgRating.toStringAsFixed(1)} · '
+                          '${p.ratingCount} ${p.ratingCount == 1 ? 'review' : 'reviews'}'
+                      : 'No reviews yet',
+                ),
+                const Divider(height: 1, color: MT.border),
+                _SheetRow(
+                  label: 'Completed tasks',
+                  value: '${p.tasksCompleted}',
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: MT.champagne,
+                      side: BorderSide(
+                          color: MT.champagne.withValues(alpha: 0.5)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius:
+                              BorderRadius.circular(MT.radiusButton)),
+                    ),
+                    onPressed: () {
+                      Navigator.of(sheetContext).pop();
+                      _selectTab(_ProfileTab.reviews, scrollTo: true);
+                    },
+                    child: Text(ro ? 'See reviews' : 'See my reviews'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   // ─── Formatting helpers ────────────────────────────────────────────────
 
-  /// Friendly duration. Callers only pass a non-null value.
   String _formatCompletionTime(double minutes) {
     if (minutes < 60) return '${minutes.round()}m';
     final hours = minutes / 60;
     if (hours < 24) return '${hours.toStringAsFixed(hours < 10 ? 1 : 0)}h';
     return '${(hours / 24).toStringAsFixed(1)}d';
+  }
+
+  String _formatDate(DateTime d) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${d.day} ${months[d.month - 1]} ${d.year}';
   }
 
   String _formatResponseRate(double rate) => '${(rate * 100).round()}%';
@@ -218,10 +572,17 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         value: MT.overlay,
         child: Scaffold(
           backgroundColor: MT.bg,
-          bottomNavigationBar: ArahBottomNavBar(
-            currentIndex: 3,
-            isSeller: widget.isSeller,
-            midnight: true,
+          bottomNavigationBar: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Builder(builder: _buildActionBar),
+              if (!_readOnly)
+                ArahBottomNavBar(
+                  currentIndex: 3,
+                  isSeller: widget.isSeller,
+                  midnight: true,
+                ),
+            ],
           ),
           body: Builder(builder: _buildBody),
         ),
@@ -229,158 +590,138 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     );
   }
 
-  Widget _buildBody(BuildContext context) {
-    final p = context.watch<UserProvider>();
-    final activeOrders =
-        context.select<OrderProvider, int>((o) => o.activeOrders.length);
-
-    final bio = p.bio.trim();
-    final college = p.collegeName.trim();
-    final experience = p.experienceLevel.trim();
-    final skills = p.skills.where((s) => s.trim().isNotEmpty).toList();
-
-    final links = <_LinkData>[
-      if (p.portfolioUrl.trim().isNotEmpty)
-        _LinkData(Icons.language_rounded, 'Portfolio', p.portfolioUrl.trim()),
-      if (p.githubUrl.trim().isNotEmpty)
-        _LinkData(Icons.code_rounded, 'GitHub', p.githubUrl.trim()),
-      if (p.linkedinUrl.trim().isNotEmpty)
-        _LinkData(
-            Icons.business_center_outlined, 'LinkedIn', p.linkedinUrl.trim()),
-    ];
-
-    final headline = <_StatData>[
-      _StatData(value: '${p.tasksCompleted}', label: 'Completed'),
-      _StatData(
-        value: '$activeOrders',
-        label: 'Active',
-        onTap: () => _goToOrders(context),
-      ),
-      if (p.ratingCount > 0)
-        _StatData(
-          value: p.avgRating.toStringAsFixed(1),
-          label: p.ratingCount == 1 ? '1 rating' : '${p.ratingCount} ratings',
-          star: true,
-        ),
-    ];
-
-    final performance = <_LedgerData>[
-      if (p.trustScore > 0) _LedgerData('Trust score', '${p.trustScore}'),
-      if (p.responseRate != null)
-        _LedgerData('Response rate', _formatResponseRate(p.responseRate!)),
-      if (p.avgCompletionTimeMinutes != null)
-        _LedgerData('Avg. completion',
-            _formatCompletionTime(p.avgCompletionTimeMinutes!)),
-    ];
-
-    final sections = <Widget>[
-      _StatsBand(items: headline),
-      if (p.profileCompletion < 1.0)
-        _CompletionRow(
-          progress: p.profileCompletion,
-          missing: p.missingProfileFields,
-          onTap: () => _goToEditProfile(context),
-        ),
-      if (bio.isNotEmpty)
-        _Section(
-          title: 'About',
-          child: Text(bio, style: MT.body.copyWith(height: 1.65)),
-        ),
-      if (college.isNotEmpty || experience.isNotEmpty)
-        _Section(
-          title: 'Details',
-          child: _Ledger(rows: [
-            if (college.isNotEmpty) _LedgerData('College', college),
-            if (experience.isNotEmpty) _LedgerData('Experience', experience),
-          ]),
-        ),
-      if (skills.isNotEmpty)
-        _Section(
-          title: 'Skills',
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [for (final s in skills) _SkillChip(label: s)],
-          ),
-        ),
-      if (performance.isNotEmpty)
-        _Section(
-          title: 'Performance',
-          child: _Ledger(rows: performance),
-        ),
-      if (links.isNotEmpty)
-        _Section(
-          title: 'Links',
-          child: _LinkList(
-            links: links,
-            display: _prettyUrl,
-            onOpen: _openLink,
-          ),
-        ),
-    ];
-
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: RadialGradient(
-          center: Alignment(0, -0.8),
-          radius: 1.1,
-          colors: [MT.bgGlow, MT.bg],
-        ),
-      ),
-      child: SafeArea(
-      top: false,
-      bottom: false,
-      child: RefreshIndicator(
-        color: MT.champagne,
-        backgroundColor: MT.elevated,
-        onRefresh: () => context.read<UserProvider>().loadStats(),
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: _maxWidth),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+  /// Pinned Message button, shown only on someone else's profile, where it
+  /// opens (or creates) the chat with them. On your own profile nothing is
+  /// built, so it takes no space.
+  Widget _buildActionBar(BuildContext context) {
+    if (!_readOnly) return const SizedBox.shrink();
+    final bar = Container(
+      color: MT.bg,
+      padding: const EdgeInsets.fromLTRB(_hPad, 10, _hPad, 10),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _maxWidth),
+          child: ArahPressable(
+            onTap: _openChat,
+            color: MT.champagne,
+            borderRadius: BorderRadius.circular(999),
+            semanticLabel: 'Message',
+            child: SizedBox(
+              height: 48,
+              width: double.infinity,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _Reveal(index: 0, child: _buildIdentity(context, p)),
-                  for (var i = 0; i < sections.length; i++)
-                    _Reveal(
-                      index: i + 1,
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                            _hPad, i == 0 ? 28 : 32, _hPad, 0),
-                        child: sections[i],
-                      ),
-                    ),
-                  const SizedBox(height: 48),
+                  if (_openingChat)
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: MT.bg),
+                    )
+                  else
+                    const Icon(Icons.chat_bubble_outline_rounded,
+                        size: 20, color: MT.bg),
+                  const SizedBox(width: 10),
+                  Text('Message',
+                      style: MT.label.copyWith(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: MT.bg)),
                 ],
               ),
             ),
           ),
         ),
       ),
+    );
+
+    // Standalone (no bottom nav under it) → keep clear of the home indicator.
+    return SafeArea(top: false, child: bar);
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final up = context.watch<UserProvider>();
+    final orders = context.watch<OrderProvider>();
+    final p = _view(up);
+
+    final skills = p.skills.where((s) => s.trim().isNotEmpty).toList();
+    final w = MediaQuery.sizeOf(context).width;
+    final sealSize = ((w - _hPad * 2 - 32) * 0.31).clamp(88.0, 106.0);
+
+    final sections = <Widget>[
+      _buildProofprintCard(context, p, sealSize),
+      _buildSkills(context, skills),
+      _buildGrowthCard(context, p.tasksCompleted),
+      _buildTabs(context, p, orders),
+    ];
+
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: RadialGradient(
+          center: Alignment(0, -0.85),
+          radius: 1.15,
+          colors: [MT.bgGlow, MT.bg],
+        ),
+      ),
+      child: RefreshIndicator(
+        color: MT.champagne,
+        backgroundColor: MT.elevated,
+        onRefresh: _reload,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _Reveal(index: 0, child: _buildHeader(context, p)),
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: _maxWidth),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < sections.length; i++)
+                        _Reveal(
+                          index: i + 1,
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(
+                                _hPad, i == 0 ? 4 : 14, _hPad, 0),
+                            child: sections[i],
+                          ),
+                        ),
+                      SizedBox(
+                          height: 28),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  // ─── Header: user-chosen cover, round portrait straddling its edge ─────
+  // ─── Header ────────────────────────────────────────────────────────────
 
-  Widget _buildIdentity(BuildContext context, UserProvider p) {
+  Widget _buildHeader(BuildContext context, _PV p) {
     final name = p.name.trim();
     final username = p.username.trim();
     final displayName =
-        name.isNotEmpty ? name : (username.isNotEmpty ? username : 'Your name');
-    final age = p.age;
-    final country = p.country.trim();
+        name.isNotEmpty
+            ? name
+            : (username.isNotEmpty
+                ? username
+                : (_readOnly ? 'ARAH member' : 'Your name'));
+    final bio = p.bio.trim();
+    final experience = p.experienceLevel.trim();
+    final isSellingRole = SellerRules.isSellingRole(p.role);
 
     final topInset = MediaQuery.paddingOf(context).top;
     final w = MediaQuery.sizeOf(context).width;
-    const double barH = 52;
-    final double coverH = topInset + (w * 0.52).clamp(176.0, 236.0);
-    final double avatarSize = (w * 0.28).clamp(96.0, 116.0);
-    const double ring = 5;
+    final double avatarSize = (w * 0.23).clamp(78.0, 96.0);
+    const double ring = 4;
     final double avatarOuter = avatarSize + ring * 2 + 2.6;
-    final double half = avatarOuter / 2;
 
     final file = p.profileImageFile;
     final url = p.photoUrl;
@@ -397,223 +738,231 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
             ? NetworkImage(coverUrl)
             : null);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final isLong = p.sellerCategory.toLowerCase().contains('long');
+    final sellerLabel = !isSellingRole
+        ? null
+        : '${isLong ? 'Long-term' : 'Short-term'} seller'
+            '${isLong && p.isLongTermPaused ? ' · Paused' : ''}';
+
+    return Stack(
       children: [
-        SizedBox(
-          height: coverH + half,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              // Cover
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: coverH,
-                child: _buildCover(
-                  context,
-                  cover: cover,
-                  topPad: topInset + barH,
-                  bottomPad: half + 10,
-                ),
-              ),
-              // Top bar (over the cover)
-              Positioned(
-                top: topInset,
-                left: 0,
-                right: 0,
-                height: barH,
-                child: _buildTopBar(context, p.isLoadingStats),
-              ),
-              // Edit / add cover
-              Positioned(
-                right: _hPad,
-                top: coverH - 36 - 14,
-                child: _CoverButton(
-                  hasCover: cover != null,
-                  busy: p.isUploadingCover,
-                  onTap: () => _showPickerOptions(context, cover: true),
-                ),
-              ),
-              // Portrait straddling the cover's bottom edge
-              Positioned(
-                top: coverH - half,
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: _buildAvatar(
-                    context,
-                    image: image,
-                    hasImage: hasImage,
-                    name: displayName,
-                    size: avatarSize,
-                    ring: ring,
-                    outer: avatarOuter,
-                    file: file,
-                    url: url,
+        if (cover != null)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: topInset + 230,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Opacity(
+                  opacity: 0.4,
+                  child: Image(
+                    image: cover,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: _hPad),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Flexible(
-                child: Text(
-                  displayName,
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: MT.display.copyWith(fontSize: 26),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.3),
+                        Colors.transparent,
+                        MT.bg,
+                      ],
+                      stops: const [0.0, 0.35, 1.0],
+                    ),
+                  ),
                 ),
-              ),
-              // Earned badge — existing rule (showVerifiedBadge).
-              if (p.showVerifiedBadge) ...[
-                const SizedBox(width: 7),
-                const Icon(Icons.verified_rounded, color: MT.sage, size: 21),
-              ],
-            ],
-          ),
-        ),
-        if (username.isNotEmpty) ...[
-          const SizedBox(height: 3),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: _hPad),
-            child: Text('@$username',
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: MT.caption.copyWith(fontSize: 14)),
-          ),
-        ],
-        const SizedBox(height: 18),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: _hPad),
-          child: Center(
-            child: _InfoCapsule(
-              segments: [
-                _CapsuleSegment(
-                    Icons.workspace_premium_outlined, _roleLabel(p.role),
-                    accent: true),
-                if (age != null) _CapsuleSegment(Icons.cake_outlined, '$age'),
-                if (country.isNotEmpty)
-                  _CapsuleSegment(Icons.location_on_outlined, country),
               ],
             ),
           ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(height: topInset),
+            SizedBox(height: 56, child: _buildTopBar(context, p)),
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: _maxWidth),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(_hPad - 14, 0, _hPad, 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      OrbitAvatar(
+                        avatarOuter: avatarOuter,
+                        completed: p.tasksCompleted,
+                        child: _buildAvatar(
+                          context,
+                          image: image,
+                          hasImage: hasImage,
+                          name: displayName,
+                          size: avatarSize,
+                          ring: ring,
+                          outer: avatarOuter,
+                          file: file,
+                          url: url,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    displayName,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: MT.display.copyWith(fontSize: 23),
+                                  ),
+                                ),
+                                if (p.showVerifiedBadge) ...[
+                                  const SizedBox(width: 6),
+                                  const Icon(Icons.verified_rounded,
+                                      color: MT.sage, size: 21),
+                                ],
+                              ],
+                            ),
+                            if (username.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text('@$username',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: MT.caption.copyWith(fontSize: 13)),
+                              ),
+                            const SizedBox(height: 6),
+                            if (bio.isNotEmpty || !_readOnly)
+                              GestureDetector(
+                                onTap: bio.isEmpty
+                                    ? () => _goToEditProfile(context)
+                                    : null,
+                                child: Text(
+                                  bio.isNotEmpty
+                                      ? '$bio  ✦'
+                                      : 'Add a one-line bio  ✦',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: MT.body.copyWith(
+                                    fontSize: 12.5,
+                                    height: 1.4,
+                                    fontStyle: FontStyle.italic,
+                                    color: MT.champagne,
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: _Pill(
+                                    icon: Icons.shopping_bag_outlined,
+                                    label: _roleLabel(p.role),
+                                  ),
+                                ),
+                                if (experience.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: _Pill(
+                                      icon: Icons.spa_outlined,
+                                      label: experience,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (sellerLabel != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.schedule_rounded,
+                                        size: 13, color: MT.champagne),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        sellerLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: MT.caption.copyWith(
+                                            fontSize: 12,
+                                            color: MT.champagne),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );
   }
 
-  /// Full-width cover with rounded bottom corners. Shows the photo the user
-  /// chose; with none it is a calm teal panel (tap to add one).
-  Widget _buildCover(
-    BuildContext context, {
-    required ImageProvider? cover,
-    required double topPad,
-    required double bottomPad,
-  }) {
-    final Widget placeholder = ArahPressable(
-      onTap: () => _showPickerOptions(context, cover: true),
-      semanticLabel: 'Add cover photo',
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [MT.elevated, MT.card],
-              ),
-            ),
+  /// Back (when there is somewhere to go back to) · Settings · Share.
+  Widget _buildTopBar(BuildContext context, _PV p) {
+    Widget icon(IconData data, String label, VoidCallback onTap) {
+      return Semantics(
+        button: true,
+        label: label,
+        excludeSemantics: true,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(data, color: MT.text, size: 24),
           ),
-          Padding(
-            padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
-            child: Center(
-              child: Icon(Icons.landscape_outlined,
-                  size: 38, color: MT.sage.withValues(alpha: 0.35)),
-            ),
-          ),
-        ],
-      ),
-    );
+        ),
+      );
+    }
 
-    final Widget content = cover == null
-        ? placeholder
-        : Stack(
-            fit: StackFit.expand,
-            children: [
-              Image(
-                image: cover,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => placeholder,
-              ),
-              // Darkens the top so the controls are always readable.
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: 0.5),
-                      Colors.transparent,
-                      Colors.black.withValues(alpha: 0.25),
-                    ],
-                    stops: const [0.0, 0.45, 1.0],
-                  ),
-                ),
-              ),
-            ],
-          );
+    final canPop = Navigator.of(context).canPop();
 
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
-      child: content,
-    );
-  }
-
-  Widget _buildTopBar(BuildContext context, bool loading) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(_hPad, 0, 14, 0),
+      padding: const EdgeInsets.symmetric(horizontal: _hPad - 10),
       child: Row(
         children: [
-          Text('PROFILE',
-              style: MT.caption.copyWith(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 2.2,
-                  color: MT.text)),
-          const SizedBox(width: 10),
+          if (canPop)
+            icon(Icons.arrow_back_rounded, 'Back',
+                () => Navigator.of(context).maybePop()),
           AnimatedOpacity(
-            opacity: loading ? 1 : 0,
+            opacity: (p.isLoadingStats ||
+                    p.isUploadingCover ||
+                    p.isLoadingFeedback)
+                ? 1
+                : 0,
             duration: arahDuration(context, 200),
-            child: const SizedBox(
-              width: 12,
-              height: 12,
-              child: CircularProgressIndicator(strokeWidth: 1.8),
+            child: const Padding(
+              padding: EdgeInsets.only(left: 10),
+              child: SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.8),
+              ),
             ),
           ),
           const Spacer(),
-          ArahPressable(
-            onTap: () => _goToSettings(context),
-            color: MT.bg.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(999),
-            side: BorderSide(color: MT.text.withValues(alpha: 0.18)),
-            semanticLabel: 'Settings',
-            child: const SizedBox(
-              width: 42,
-              height: 42,
-              child: Icon(CupertinoIcons.gear_alt, color: MT.text, size: 20),
-            ),
-          ),
+          if (!_readOnly)
+            icon(CupertinoIcons.gear_alt, 'Settings',
+                () => _goToSettings(context)),
+          icon(CupertinoIcons.share, 'Share profile',
+              () => _shareHandle(context, p)),
         ],
       ),
     );
@@ -652,7 +1001,8 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
             errorBuilder: (_, __, ___) => initialFace(),
           );
 
-    final double badgeInset = outer * 0.146 - 17 + 2;
+    const double cam = 28;
+    final double badgeInset = outer * 0.146 - cam / 2 + 2;
 
     return SizedBox(
       width: outer,
@@ -673,12 +1023,11 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                   shape: BoxShape.circle,
                   color: MT.card,
                   border: Border.all(
-                      color: MT.champagne.withValues(alpha: 0.75), width: 1.3),
+                      color: MT.champagne.withValues(alpha: 0.8), width: 1.4),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 22,
-                      offset: const Offset(0, 6),
+                      color: MT.champagne.withValues(alpha: 0.18),
+                      blurRadius: 18,
                     ),
                   ],
                 ),
@@ -689,6 +1038,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
               ),
             ),
           ),
+          if (!_readOnly)
           Positioned(
             right: badgeInset,
             bottom: badgeInset,
@@ -699,10 +1049,10 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
               side: BorderSide(color: MT.champagne.withValues(alpha: 0.65)),
               semanticLabel: 'Change profile photo',
               child: const SizedBox(
-                width: 34,
-                height: 34,
+                width: cam,
+                height: cam,
                 child: Icon(Icons.photo_camera_outlined,
-                    size: 16, color: MT.champagne),
+                    size: 14, color: MT.champagne),
               ),
             ),
           ),
@@ -710,14 +1060,658 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
       ),
     );
   }
+
+  // ─── Your Proofprint ───────────────────────────────────────────────────
+
+  Widget _buildProofprintCard(
+      BuildContext context, _PV p, double sealSize) {
+    final tasks = p.tasksCompleted;
+    final hasScore = p.trustScore > 0;
+    final VoidCallback sealTap = (p.statsFailed && !hasScore)
+        ? () => p.loadStats()
+        : () => _showTrustSheet(p);
+
+    return _GlassCard(
+      radius: 24,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _CardHeader(
+            icon: Icons.fingerprint_rounded,
+            title: _readOnly ? 'Proofprint' : 'Your Proofprint',
+            sparkle: true,
+            actionLabel: 'View Details',
+            onAction: () => _showTrustSheet(p),
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              ProofprintSeal(
+                score: p.trustScore,
+                completed: tasks,
+                loading: p.isLoadingStats,
+                failed: p.statsFailed,
+                size: sealSize,
+                onTap: sealTap,
+              ),
+              Expanded(
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: _StatBlock(
+                          icon: p.ratingCount > 0
+                              ? Icons.star_rounded
+                              : Icons.star_outline_rounded,
+                          iconColor: MT.champagne,
+                          value: p.ratingCount > 0
+                              ? p.avgRating.toStringAsFixed(1)
+                              : 'New',
+                          caption: p.ratingCount > 0
+                              ? 'Feedback\n(${p.ratingCount} ${p.ratingCount == 1 ? 'review' : 'reviews'})'
+                              : 'Feedback\n(no reviews yet)',
+                          semantic: p.ratingCount > 0
+                              ? 'Feedback ${p.avgRating.toStringAsFixed(1)} from ${p.ratingCount} reviews. Tap to read.'
+                              : 'No feedback yet. Tap to open reviews.',
+                          onTap: () =>
+                              _selectTab(_ProfileTab.reviews, scrollTo: true),
+                        ),
+                      ),
+                      VerticalDivider(
+                        width: 1,
+                        thickness: 1,
+                        indent: 14,
+                        endIndent: 14,
+                        color: MT.sage.withValues(alpha: 0.3),
+                      ),
+                      Expanded(
+                        child: _StatBlock(
+                          icon: Icons.check_circle_outline_rounded,
+                          iconColor: MT.sage,
+                          value: tasks.toString().padLeft(2, '0'),
+                          caption: 'Completed\nTasks',
+                          semantic:
+                              '$tasks completed tasks. Tap to see projects.',
+                          onTap: () =>
+                              _selectTab(_ProfileTab.projects, scrollTo: true),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── Your Skills ───────────────────────────────────────────────────────
+
+  Widget _buildSkills(BuildContext context, List<String> skills) {
+    if (_readOnly) return _SkillsCard(skills: skills);
+    return _SkillsCard(
+      skills: skills,
+      actionLabel: skills.isEmpty ? 'Add' : 'Edit',
+      onAction: () => _goToEditProfile(context),
+      onEmptyTap: () => _goToEditProfile(context),
+    );
+  }
+
+  // ─── Growth Journey ────────────────────────────────────────────────────
+
+  Widget _buildGrowthCard(BuildContext context, int tasks) =>
+      _GrowthCardView(tasks: tasks);
+
+  // ─── Tabs ──────────────────────────────────────────────────────────────
+
+  /// About for another member: always shown. Private details stay hidden
+  /// when their profile isn't public, with a clear note instead.
+  Widget _buildAboutReadOnly(_PV p) {
+    final bio = p.bio.trim();
+    final public = p.isPublic;
+    final college = p.collegeName.trim();
+    final experience = p.experienceLevel.trim();
+    final country = p.country.trim();
+    final rows = <_LedgerData>[
+      if (public && college.isNotEmpty) _LedgerData('College', college),
+      if (experience.isNotEmpty) _LedgerData('Experience', experience),
+      if (public && country.isNotEmpty) _LedgerData('Country', country),
+      if (p.responseRate != null)
+        _LedgerData('Response rate', _formatResponseRate(p.responseRate!)),
+    ];
+    final links = <_LinkData>[
+      if (public && p.portfolioUrl.trim().isNotEmpty)
+        _LinkData(Icons.language_rounded, 'Portfolio', p.portfolioUrl.trim()),
+      if (public && p.githubUrl.trim().isNotEmpty)
+        _LinkData(Icons.code_rounded, 'GitHub', p.githubUrl.trim()),
+      if (public && p.linkedinUrl.trim().isNotEmpty)
+        _LinkData(
+            Icons.business_center_outlined, 'LinkedIn', p.linkedinUrl.trim()),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (bio.isNotEmpty)
+          Text(bio, style: MT.body.copyWith(height: 1.65))
+        else
+          Text('This member hasn\'t added a bio yet.', style: MT.caption),
+        if (rows.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _Ledger(rows: rows),
+        ],
+        if (links.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _LinkList(links: links, display: _prettyUrl, onOpen: _openLink),
+        ],
+        if (rows.isEmpty && links.isEmpty && public) ...[
+          const SizedBox(height: 10),
+          Text('No other details shared yet.', style: MT.caption),
+        ],
+        if (!public) ...[
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const Icon(Icons.lock_outline_rounded,
+                  size: 16, color: MT.textSecondary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('This member keeps their other details private.',
+                    style: MT.caption),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildTabs(BuildContext context, _PV p, OrderProvider orders) {
+    final ro = _readOnly;
+    final Widget content;
+    switch (_tab) {
+      case _ProfileTab.projects:
+        content = ro
+            ? _MemberProjectsPanel(completed: p.tasksCompleted)
+            : _ProjectsTab(
+          completed: [
+            for (final o in orders.completedOrders)
+              if (o.isCompleted) o
+          ],
+          activeCount: orders.activeOrders.length,
+          loading: orders.isLoading,
+          failed: orders.hasError,
+          onOpenOrders: () => _goToOrders(context),
+        );
+        break;
+      case _ProfileTab.reviews:
+        content = _FeedbackList(
+          items: p.feedback,
+          loaded: p.feedbackLoaded,
+          loading: p.isLoadingFeedback,
+          failed: p.feedbackFailed,
+          onRetry: p.loadFeedback,
+          formatDate: _formatDate,
+          emptyText: ro
+              ? 'No reviews yet. Ratings and reviews from completed '
+                  'orders will appear here.'
+              : null,
+        );
+        break;
+      case _ProfileTab.about:
+        if (ro) {
+          content = _buildAboutReadOnly(p);
+          break;
+        }
+        final college = p.collegeName.trim();
+        final experience = p.experienceLevel.trim();
+        final country = p.country.trim();
+        final age = p.age;
+        final bio = p.bio.trim();
+        final links = <_LinkData>[
+          if (p.portfolioUrl.trim().isNotEmpty)
+            _LinkData(Icons.language_rounded, 'Portfolio', p.portfolioUrl.trim()),
+          if (p.githubUrl.trim().isNotEmpty)
+            _LinkData(Icons.code_rounded, 'GitHub', p.githubUrl.trim()),
+          if (p.linkedinUrl.trim().isNotEmpty)
+            _LinkData(Icons.business_center_outlined, 'LinkedIn',
+                p.linkedinUrl.trim()),
+        ];
+        final rows = <_LedgerData>[
+          if (college.isNotEmpty) _LedgerData('College', college),
+          if (experience.isNotEmpty) _LedgerData('Experience', experience),
+          if (age != null) _LedgerData('Age', '$age'),
+          if (country.isNotEmpty) _LedgerData('Country', country),
+          if (p.responseRate != null)
+            _LedgerData('Response rate', _formatResponseRate(p.responseRate!)),
+          if (p.avgCompletionTimeMinutes != null)
+            _LedgerData('Avg. completion',
+                _formatCompletionTime(p.avgCompletionTimeMinutes!)),
+        ];
+        content = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (p.profileCompletion < 1.0) ...[
+              _CompletionRow(
+                progress: p.profileCompletion,
+                missing: p.missingProfileFields,
+                onTap: () => _goToEditProfile(context),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (bio.isNotEmpty)
+              Text(bio, style: MT.body.copyWith(height: 1.65))
+            else
+              GestureDetector(
+                onTap: () => _goToEditProfile(context),
+                child: Text(
+                  'Tell people who you are — add a short bio.',
+                  style: MT.body.copyWith(color: MT.champagne),
+                ),
+              ),
+            if (rows.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              _Ledger(rows: rows),
+            ],
+            if (links.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _LinkList(links: links, display: _prettyUrl, onOpen: _openLink),
+            ],
+          ],
+        );
+        break;
+    }
+
+    return Column(
+      key: _tabsKey,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _TabBar(current: _tab, onSelect: (t) => _selectTab(t)),
+        const SizedBox(height: 16),
+        AnimatedSwitcher(
+          duration: arahDuration(context, 220),
+          child: KeyedSubtree(key: ValueKey(_tab), child: content),
+        ),
+      ],
+    );
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Small presentational widgets (private to this screen)
+// New presentational widgets
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Fade + slight rise on first build, staggered by [index]. Instant under
-/// reduced motion.
+/// Frosted teal card with a fine light border — the reference's panel style.
+class _GlassCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsets padding;
+  final double radius;
+  const _GlassCard({
+    required this.child,
+    this.padding = const EdgeInsets.fromLTRB(16, 14, 16, 14),
+    this.radius = 26,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: MT.sage.withValues(alpha: 0.28)),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            MT.elevated.withValues(alpha: 0.55),
+            MT.card.withValues(alpha: 0.35),
+          ],
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _CardHeader extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final bool sparkle;
+  final bool dense;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  const _CardHeader({
+    required this.icon,
+    required this.title,
+    this.sparkle = false,
+    this.dense = false,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: dense ? 18 : 20, color: MT.champagne),
+        SizedBox(width: dense ? 8 : 10),
+        Flexible(
+          child: Text(title,
+              style: MT.label.copyWith(fontSize: dense ? 13.5 : 14.5)),
+        ),
+        if (sparkle) ...[
+          const SizedBox(width: 6),
+          const Icon(Icons.auto_awesome_rounded,
+              size: 14, color: MT.champagne),
+        ],
+        const Spacer(),
+        if (actionLabel != null)
+          InkWell(
+            onTap: onAction,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 4, vertical: dense ? 2 : 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(actionLabel!,
+                      style: MT.caption.copyWith(
+                          fontSize: dense ? 12 : 12.5, color: MT.text)),
+                  const SizedBox(width: 4),
+                  Icon(Icons.arrow_forward_rounded,
+                      size: dense ? 14 : 15, color: MT.text),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _StatBlock extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String value;
+  final String caption;
+  final String semantic;
+  final VoidCallback onTap;
+  const _StatBlock({
+    required this.icon,
+    required this.iconColor,
+    required this.value,
+    required this.caption,
+    required this.semantic,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: semantic,
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 19, color: iconColor),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(value,
+                          style: MT.display.copyWith(fontSize: 20)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                caption,
+                textAlign: TextAlign.center,
+                style: MT.caption.copyWith(fontSize: 11.5, height: 1.3),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TabBar extends StatelessWidget {
+  final _ProfileTab current;
+  final ValueChanged<_ProfileTab> onSelect;
+  final List<_ProfileTab> tabs;
+  const _TabBar({
+    required this.current,
+    required this.onSelect,
+    this.tabs = _ProfileTab.values,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = {
+      _ProfileTab.projects: 'Projects',
+      _ProfileTab.reviews: 'Reviews',
+      _ProfileTab.about: 'About',
+    };
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: MT.card.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: MT.sage.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        children: [
+          for (final t in tabs)
+            Expanded(
+              child: Semantics(
+                button: true,
+                selected: t == current,
+                label: labels[t],
+                excludeSemantics: true,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onSelect(t),
+                  child: AnimatedContainer(
+                    duration: arahDuration(context, 200),
+                    height: 42,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: t == current ? MT.champagne : Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      labels[t]!,
+                      style: MT.label.copyWith(
+                        fontSize: 14,
+                        fontWeight:
+                            t == current ? FontWeight.w600 : FontWeight.w500,
+                        color: t == current ? MT.bg : MT.text,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Completed orders as a row of thumbnail tiles (real data).
+class _ProjectsTab extends StatelessWidget {
+  final List<OrderModel> completed;
+  final int activeCount;
+  final bool loading;
+  final bool failed;
+  final VoidCallback onOpenOrders;
+  const _ProjectsTab({
+    required this.completed,
+    required this.activeCount,
+    required this.loading,
+    required this.failed,
+    required this.onOpenOrders,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    Widget body;
+    if (completed.isEmpty && loading) {
+      body = const SizedBox(
+        height: 96,
+        child: Center(
+          child: SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 1.8)),
+        ),
+      );
+    } else if (completed.isEmpty && failed) {
+      body = SizedBox(
+        height: 96,
+        child: Row(
+          children: [
+            const Icon(Icons.error_outline, size: 18, color: MT.error),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Text('Couldn\'t load your projects.', style: MT.caption)),
+            InkWell(
+              onTap: onOpenOrders,
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Text('Open orders',
+                    style: MT.label
+                        .copyWith(fontSize: 13.5, color: MT.champagne)),
+              ),
+            ),
+          ],
+        ),
+      );
+    } else if (completed.isEmpty) {
+      body = Container(
+        height: 96,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: MT.champagne.withValues(alpha: 0.28)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.eco_outlined, color: MT.champagne, size: 24),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Your first project will land here. Every completed task '
+                'becomes part of your story.',
+                style: MT.caption.copyWith(fontSize: 13, height: 1.5),
+              ),
+            ),
+          ],
+        ),
+      );
+    } else {
+      final shown = completed.take(10).toList();
+      body = SizedBox(
+        height: 112,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: shown.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 10),
+          itemBuilder: (_, i) => _ProjectTile(order: shown[i]),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        body,
+        const SizedBox(height: 12),
+        InkWell(
+          onTap: onOpenOrders,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                const Icon(Icons.receipt_long_outlined,
+                    size: 18, color: MT.sage),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    activeCount > 0
+                        ? 'My orders · $activeCount active'
+                        : 'My orders',
+                    style: MT.label.copyWith(fontSize: 13.5),
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded,
+                    size: 20, color: MT.champagne),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ProjectTile extends StatelessWidget {
+  final OrderModel order;
+  const _ProjectTile({required this.order});
+
+  @override
+  Widget build(BuildContext context) {
+    final title = order.title.trim().isNotEmpty ? order.title : 'Completed task';
+    return Semantics(
+      label: 'Completed project: $title',
+      excludeSemantics: true,
+      child: Container(
+        width: 128,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: MT.sage.withValues(alpha: 0.28)),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [MT.elevated, MT.card],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.check_circle_outline_rounded,
+                size: 20, color: MT.sage),
+            const Spacer(),
+            Text(
+              title,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: MT.label.copyWith(fontSize: 12.5, height: 1.3),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Reveal extends StatelessWidget {
   final int index;
   final Widget child;
@@ -739,269 +1733,65 @@ class _Reveal extends StatelessWidget {
   }
 }
 
-/// Small champagne caption followed by a hairline that fills the row.
-class _Section extends StatelessWidget {
-  final String title;
-  final Widget child;
-  const _Section({required this.title, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Row(
-            children: [
-              Text(
-                title.toUpperCase(),
-                style: MT.caption.copyWith(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 1.8,
-                  color: MT.champagne,
-                ),
-              ),
-              const SizedBox(width: 14),
-              const Expanded(child: Divider(height: 1, color: MT.border)),
-            ],
-          ),
-        ),
-        child,
-      ],
-    );
-  }
-}
-
-/// Small glass pill on the cover to add or change the cover photo.
-class _CoverButton extends StatelessWidget {
-  final bool hasCover;
-  final bool busy;
-  final VoidCallback onTap;
-  const _CoverButton(
-      {required this.hasCover, required this.busy, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return ArahPressable(
-      onTap: busy ? null : onTap,
-      color: MT.bg.withValues(alpha: 0.55),
-      borderRadius: BorderRadius.circular(999),
-      side: BorderSide(color: MT.text.withValues(alpha: 0.2)),
-      semanticLabel: hasCover ? 'Edit cover photo' : 'Add cover photo',
-      child: SizedBox(
-        height: 36,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (busy)
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 1.8),
-                )
-              else
-                const Icon(Icons.photo_camera_outlined,
-                    size: 16, color: MT.text),
-              const SizedBox(width: 7),
-              Text(hasCover ? 'Edit cover' : 'Add cover',
-                  style: MT.label.copyWith(fontSize: 12.5)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CapsuleSegment {
+class _Pill extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool accent;
-  const _CapsuleSegment(this.icon, this.label, {this.accent = false});
-}
-
-/// One tidy capsule holding role · age · country, split by hairlines.
-/// Segments shrink with ellipsis, so it never overflows on narrow screens.
-class _InfoCapsule extends StatelessWidget {
-  final List<_CapsuleSegment> segments;
-  const _InfoCapsule({required this.segments});
+  const _Pill({required this.icon, required this.label, this.accent = false});
 
   @override
   Widget build(BuildContext context) {
-    final cells = <Widget>[];
-    for (var i = 0; i < segments.length; i++) {
-      final seg = segments[i];
-      if (i > 0) {
-        cells.add(Container(
-          width: 1,
-          height: 16,
-          margin: const EdgeInsets.symmetric(horizontal: 12),
-          color: MT.border,
-        ));
-      }
-      final color = seg.accent ? MT.champagne : MT.textSecondary;
-      cells.add(Flexible(
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(seg.icon, size: 16, color: color),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                seg.label,
+    final color = accent ? MT.champagne : MT.sage;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: MT.card.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: MT.label.copyWith(
-                  fontSize: 13,
-                  fontWeight: seg.accent ? FontWeight.w600 : FontWeight.w500,
-                  color: seg.accent ? MT.champagne : MT.text,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ));
-    }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-      decoration: BoxDecoration(
-        color: MT.card.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: MT.border),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: cells),
-    );
-  }
-}
-
-class _StatData {
-  final String value;
-  final String label;
-  final bool star;
-  final VoidCallback? onTap;
-  const _StatData(
-      {required this.value, required this.label, this.star = false, this.onTap});
-}
-
-/// Headline numbers in one open band between two hairlines.
-class _StatsBand extends StatelessWidget {
-  final List<_StatData> items;
-  const _StatsBand({required this.items});
-
-  @override
-  Widget build(BuildContext context) {
-    final cells = <Widget>[];
-    for (var i = 0; i < items.length; i++) {
-      if (i > 0) cells.add(const VerticalDivider(width: 1, color: MT.border));
-      cells.add(Expanded(child: _StatCell(data: items[i])));
-    }
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [MT.elevated.withValues(alpha: 0.45), MT.card.withValues(alpha: 0.15)],
-        ),
-        border: const Border.symmetric(
-          horizontal: BorderSide(color: MT.border),
-        ),
-      ),
-      child: IntrinsicHeight(child: Row(children: cells)),
-    );
-  }
-}
-
-class _StatCell extends StatelessWidget {
-  final _StatData data;
-  const _StatCell({required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 20),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (data.star) ...[
-                const Icon(Icons.star_rounded, size: 20, color: MT.champagne),
-                const SizedBox(width: 3),
-              ],
-              Flexible(
-                child: Text(
-                  data.value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MT.display.copyWith(fontSize: 28),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            data.label.toUpperCase(),
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: MT.caption.copyWith(
-                fontSize: 10.5, letterSpacing: 1.1, fontWeight: FontWeight.w500),
+                style: MT.label.copyWith(fontSize: 12)),
           ),
         ],
       ),
     );
-    if (data.onTap == null) return content;
-    return Semantics(
-      button: true,
-      label: '${data.value} ${data.label}. Open orders',
-      excludeSemantics: true,
-      child: InkWell(onTap: data.onTap, child: content),
-    );
   }
 }
 
-class _LedgerData {
+class _SkillChip extends StatelessWidget {
   final String label;
-  final String value;
-  const _LedgerData(this.label, this.value);
-}
-
-/// Label on the left, value on the right, hairline between rows.
-class _Ledger extends StatelessWidget {
-  final List<_LedgerData> rows;
-  const _Ledger({required this.rows});
+  final bool muted;
+  final bool small;
+  const _SkillChip({
+    required this.label,
+    this.muted = false,
+    this.small = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final children = <Widget>[];
-    for (var i = 0; i < rows.length; i++) {
-      if (i > 0) children.add(const Divider(height: 1, color: MT.border));
-      children.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 15),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(rows[i].label, style: MT.caption.copyWith(fontSize: 13.5)),
-              const SizedBox(width: 20),
-              Expanded(
-                child: Text(
-                  rows[i].value,
-                  textAlign: TextAlign.right,
-                  style: MT.label.copyWith(fontSize: 14.5, height: 1.4),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    return Column(children: children);
+    return Container(
+      padding: small
+          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 4)
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+            color: MT.champagne.withValues(alpha: muted ? 0.2 : 0.35)),
+      ),
+      child: Text(label,
+          style: MT.label.copyWith(
+              fontSize: small ? 11.5 : 13,
+              color: muted ? MT.textSecondary : MT.text)),
+    );
   }
 }
 
@@ -1064,19 +1854,201 @@ class _LinkList extends StatelessWidget {
   }
 }
 
-class _SkillChip extends StatelessWidget {
-  final String label;
-  const _SkillChip({required this.label});
+class _FeedbackList extends StatelessWidget {
+  final List<RatingFeedback> items;
+  final bool loaded;
+  final bool loading;
+  final bool failed;
+  final Future<void> Function() onRetry;
+  final String Function(DateTime) formatDate;
+  final String? emptyText;
+  const _FeedbackList({
+    required this.items,
+    required this.loaded,
+    required this.loading,
+    required this.failed,
+    required this.onRetry,
+    required this.formatDate,
+    this.emptyText,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: MT.champagne.withValues(alpha: 0.35)),
+    if (items.isEmpty) {
+      if (!loaded || loading) {
+        return const Padding(
+          padding: EdgeInsets.symmetric(vertical: 18),
+          child: Center(
+            child: SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 1.8),
+            ),
+          ),
+        );
+      }
+      if (failed) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(
+            children: [
+              const Icon(Icons.error_outline, size: 18, color: MT.error),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('Couldn\'t load feedback.', style: MT.caption),
+              ),
+              InkWell(
+                onTap: onRetry,
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Text('Retry',
+                      style: MT.label
+                          .copyWith(fontSize: 13.5, color: MT.champagne)),
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.star_outline_rounded,
+              color: MT.champagne, size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              emptyText ??
+                  'Your first review is on its way. Ratings and reviews '
+                      'from completed orders will appear here.',
+              style: MT.caption.copyWith(fontSize: 13, height: 1.6),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final children = <Widget>[];
+    for (var i = 0; i < items.length; i++) {
+      if (i > 0) children.add(const Divider(height: 1, color: MT.border));
+      children.add(_FeedbackTile(item: items[i], formatDate: formatDate));
+    }
+    return Column(children: children);
+  }
+}
+
+class _FeedbackTile extends StatelessWidget {
+  final RatingFeedback item;
+  final String Function(DateTime) formatDate;
+  const _FeedbackTile({required this.item, required this.formatDate});
+
+  @override
+  Widget build(BuildContext context) {
+    final who = item.raterName.isNotEmpty ? item.raterName : 'ARAH member';
+    final date = item.createdAt == null ? '' : formatDate(item.createdAt!);
+    final filled = item.rating.round().clamp(0, 5);
+
+    return Semantics(
+      label: '${item.rating.toStringAsFixed(1)} out of 5 stars from $who'
+          '${date.isEmpty ? '' : ', $date'}.'
+          '${item.hasText ? ' ${item.reviewText}' : ''}',
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 15),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                for (var s = 0; s < 5; s++)
+                  Icon(
+                    s < filled ? Icons.star_rounded : Icons.star_outline_rounded,
+                    size: 16,
+                    color: s < filled
+                        ? MT.champagne
+                        : MT.textSecondary.withValues(alpha: 0.5),
+                  ),
+                const SizedBox(width: 8),
+                Text(item.rating.toStringAsFixed(1),
+                    style: MT.label.copyWith(fontSize: 13)),
+                const Spacer(),
+                if (date.isNotEmpty)
+                  Text(date, style: MT.caption.copyWith(fontSize: 12)),
+              ],
+            ),
+            if (item.hasText) ...[
+              const SizedBox(height: 8),
+              Text(item.reviewText, style: MT.body.copyWith(height: 1.55)),
+            ],
+            const SizedBox(height: 6),
+            Text(who, style: MT.caption.copyWith(fontSize: 12.5)),
+          ],
+        ),
       ),
-      child: Text(label, style: MT.label.copyWith(fontSize: 13)),
+    );
+  }
+}
+
+class _LedgerData {
+  final String label;
+  final String value;
+  const _LedgerData(this.label, this.value);
+}
+
+class _Ledger extends StatelessWidget {
+  final List<_LedgerData> rows;
+  const _Ledger({required this.rows});
+
+  @override
+  Widget build(BuildContext context) {
+    final children = <Widget>[];
+    for (var i = 0; i < rows.length; i++) {
+      if (i > 0) children.add(const Divider(height: 1, color: MT.border));
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          child: Row(
+            children: [
+              Text(rows[i].label, style: MT.caption.copyWith(fontSize: 13.5)),
+              const SizedBox(width: 20),
+              Expanded(
+                child: Text(
+                  rows[i].value,
+                  textAlign: TextAlign.right,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: MT.label.copyWith(fontSize: 14.5),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(children: children);
+  }
+}
+
+class _SheetRow extends StatelessWidget {
+  final String label;
+  final String value;
+  const _SheetRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        children: [
+          Text(label, style: MT.caption.copyWith(fontSize: 13.5)),
+          const SizedBox(width: 20),
+          Expanded(
+            child: Text(value,
+                textAlign: TextAlign.right,
+                style: MT.label.copyWith(fontSize: 14.5)),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1091,6 +2063,7 @@ class _CompletionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pct = (progress * 100).round();
+    final lit = (progress.clamp(0.0, 1.0) * 10).round();
     final hint = missing.isEmpty
         ? 'Add links and a photo to finish your profile'
         : 'Add: ${missing.take(3).join(', ')}';
@@ -1118,19 +2091,24 @@ class _CompletionRow extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: progress.clamp(0.0, 1.0)),
-              duration: arahDuration(context, 700),
-              curve: Curves.easeOutCubic,
-              builder: (context, v, _) => ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(
-                  value: v,
-                  minHeight: 3,
-                  backgroundColor: MT.border,
-                  valueColor: const AlwaysStoppedAnimation<Color>(MT.champagne),
-                ),
-              ),
+            Row(
+              children: [
+                for (var i = 0; i < 10; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: i < lit ? MT.champagne : Colors.transparent,
+                      border: Border.all(
+                          color: i < lit
+                              ? MT.champagne
+                              : MT.sage.withValues(alpha: 0.4)),
+                    ),
+                  ),
+                ],
+              ],
             ),
             const SizedBox(height: 10),
             Text(hint, style: MT.caption),
@@ -1155,6 +2133,264 @@ class _SheetTile extends StatelessWidget {
       leading: Icon(icon, color: MT.sage),
       title: Text(label, style: MT.label.copyWith(fontSize: 15)),
       onTap: onTap,
+    );
+  }
+}
+
+/// Growth Journey card (shared by the own and public profiles). Driven only
+/// by the real completed-task count.
+class _GrowthCardView extends StatelessWidget {
+  final int tasks;
+  const _GrowthCardView({required this.tasks});
+
+  static const List<int> _milestones = [1, 5, 10, 25];
+
+  @override
+  Widget build(BuildContext context) {
+    final nextIdx = _milestones.indexWhere((m) => tasks < m);
+    final done = nextIdx == -1;
+    final next = done ? _milestones.last : _milestones[nextIdx];
+    final progress = done ? 1.0 : (tasks / next).clamp(0.0, 1.0).toDouble();
+    final pct = (progress * 100).round();
+
+    final text = done
+        ? 'Every milestone reached. Keep it up!'
+        : 'Next milestone: $next successful '
+            '${next == 1 ? 'project' : 'projects'}';
+
+    return _GlassCard(
+      radius: 24,
+      child: Semantics(
+        label: 'Growth journey. $text. $pct percent.',
+        excludeSemantics: true,
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.trending_up_rounded,
+                          size: 20, color: MT.champagne),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text('Growth Journey',
+                            style: MT.label.copyWith(fontSize: 14.5)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(text,
+                      style: MT.caption.copyWith(fontSize: 12.5, height: 1.4)),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TweenAnimationBuilder<double>(
+                          tween: Tween(begin: 0, end: progress),
+                          duration: arahDuration(context, 700),
+                          curve: Curves.easeOutCubic,
+                          builder: (context, v, _) => ClipRRect(
+                            borderRadius: BorderRadius.circular(99),
+                            child: LinearProgressIndicator(
+                              value: v,
+                              minHeight: 6,
+                              backgroundColor: MT.sage.withValues(alpha: 0.18),
+                              valueColor: const AlwaysStoppedAnimation<Color>(
+                                  MT.champagne),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text('$pct%', style: MT.label.copyWith(fontSize: 13.5)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            GrowthPlant(tasks: tasks),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Another member's profile
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Opens [UserProfileScreen] for another member (read-only). There is no
+/// separate profile implementation: same screen, same sections, same design.
+class OtherUserProfileScreen extends StatelessWidget {
+  final UserModel user;
+  final bool isSeller;
+  const OtherUserProfileScreen({
+    super.key,
+    required this.user,
+    this.isSeller = false,
+  });
+
+  @override
+  Widget build(BuildContext context) =>
+      UserProfileScreen(isSeller: isSeller, user: user);
+}
+
+/// Projects tab on someone else's profile. Their individual orders are
+/// private, so only the real completed-task count is shown.
+class _MemberProjectsPanel extends StatelessWidget {
+  final int completed;
+  const _MemberProjectsPanel({required this.completed});
+
+  @override
+  Widget build(BuildContext context) {
+    final text = completed > 0
+        ? '$completed completed ${completed == 1 ? 'project' : 'projects'}. '
+            'Order details are private to the member.'
+        : 'No completed projects yet.';
+    return Container(
+      height: 96,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: MT.champagne.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+              completed > 0
+                  ? Icons.check_circle_outline_rounded
+                  : Icons.eco_outlined,
+              color: completed > 0 ? MT.sage : MT.champagne,
+              size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(text,
+                style: MT.caption.copyWith(fontSize: 13, height: 1.5)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Snapshot of the profile on screen (own or another member's).
+class _PV {
+  final String name, username, bio, role, experienceLevel, sellerCategory;
+  final String collegeName, country, portfolioUrl, githubUrl, linkedinUrl;
+  final bool isLongTermPaused, showVerifiedBadge, isLoadingStats, statsFailed;
+  final bool isUploadingCover, isPublic;
+  final String? photoUrl, coverUrl;
+  final File? profileImageFile, coverImageFile;
+  final int tasksCompleted, trustScore, ratingCount;
+  final double avgRating;
+  final List<String> skills;
+  final int? age;
+  final double? responseRate, avgCompletionTimeMinutes;
+  final List<RatingFeedback> feedback;
+  final bool feedbackLoaded, isLoadingFeedback, feedbackFailed;
+  final double profileCompletion;
+  final List<String> missingProfileFields;
+  final Future<void> Function() loadStats, loadFeedback;
+
+  const _PV({
+    required this.name,
+    required this.username,
+    required this.bio,
+    required this.role,
+    required this.experienceLevel,
+    required this.sellerCategory,
+    required this.collegeName,
+    required this.country,
+    required this.portfolioUrl,
+    required this.githubUrl,
+    required this.linkedinUrl,
+    required this.isLongTermPaused,
+    required this.showVerifiedBadge,
+    required this.isLoadingStats,
+    required this.statsFailed,
+    required this.isUploadingCover,
+    required this.isPublic,
+    required this.photoUrl,
+    required this.coverUrl,
+    required this.profileImageFile,
+    required this.coverImageFile,
+    required this.tasksCompleted,
+    required this.trustScore,
+    required this.ratingCount,
+    required this.avgRating,
+    required this.skills,
+    required this.age,
+    required this.responseRate,
+    required this.avgCompletionTimeMinutes,
+    required this.feedback,
+    required this.feedbackLoaded,
+    required this.isLoadingFeedback,
+    required this.feedbackFailed,
+    required this.profileCompletion,
+    required this.missingProfileFields,
+    required this.loadStats,
+    required this.loadFeedback,
+  });
+}
+
+/// Skills card: one row of readable chips that scrolls sideways when there
+/// are many skills. Full width (same margins as every other card) but lighter
+/// than the Proofprint card: smaller radius, tighter padding, dense header.
+class _SkillsCard extends StatelessWidget {
+  final List<String> skills;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final VoidCallback? onEmptyTap;
+  const _SkillsCard({
+    required this.skills,
+    this.actionLabel,
+    this.onAction,
+    this.onEmptyTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return _GlassCard(
+      radius: 22,
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _CardHeader(
+            icon: Icons.bar_chart_rounded,
+            title: 'Skills',
+            dense: true,
+            actionLabel: actionLabel,
+            onAction: onAction,
+          ),
+          const SizedBox(height: 10),
+          if (skills.isEmpty)
+            GestureDetector(
+              onTap: onEmptyTap,
+              child: Text(
+                onEmptyTap != null
+                    ? 'Add the skills you bring — they help buyers find you.'
+                    : 'No skills added yet.',
+                style: MT.caption.copyWith(fontSize: 12.5, height: 1.4),
+              ),
+            )
+          else
+            SizedBox(
+              height: 36,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                itemCount: skills.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, i) => _SkillChip(label: skills[i]),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

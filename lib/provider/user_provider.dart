@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/rating_feedback_model.dart';
 import '../models/user_model.dart';
 import '../services/firestore_service.dart';
 import '../services/storage_service.dart';
@@ -18,6 +19,11 @@ class UserProvider with ChangeNotifier {
   bool _isUploadingCover = false;
   bool _isLoading = false;
   bool _isLoadingStats = false;
+  bool _statsFailed = false;
+  List<RatingFeedback> _feedback = const [];
+  bool _isLoadingFeedback = false;
+  bool _feedbackFailed = false;
+  bool _feedbackLoaded = false;
   Set<String> _blockedUserIds = {}; // People the current user has blocked
 
   final ImagePicker _picker = ImagePicker();
@@ -30,6 +36,20 @@ class UserProvider with ChangeNotifier {
   UserModel? get user => _user;
   bool get isLoading => _isLoading;
   bool get isLoadingStats => _isLoadingStats;
+
+  /// True when the last [loadStats] call failed (e.g. permission denied or no
+  /// network). Lets the Profile screen show an error instead of hiding Trust
+  /// Score as if the user simply had none.
+  bool get statsFailed => _statsFailed;
+
+  /// Ratings + written feedback this user has received (newest first).
+  List<RatingFeedback> get feedback => _feedback;
+  bool get isLoadingFeedback => _isLoadingFeedback;
+  bool get feedbackFailed => _feedbackFailed;
+
+  /// False until the first [loadFeedback] attempt has finished, so the UI can
+  /// tell "still loading" apart from "loaded and empty".
+  bool get feedbackLoaded => _feedbackLoaded;
   bool get isLoggedIn => _user != null;
   Set<String> get blockedUserIds => _blockedUserIds;
   bool isUserBlocked(String otherUid) => _blockedUserIds.contains(otherUid);
@@ -50,6 +70,17 @@ class UserProvider with ChangeNotifier {
   String? get coverUrl => _user?.coverUrl;
   File? get coverImageFile => _coverImageFile;
   bool get isUploadingCover => _isUploadingCover;
+
+  /// Seller type ('short_term' / 'long_term'). Read-only view of the stored
+  /// user field; used by the Profile header.
+  String get sellerCategory => _user?.sellerCategory ?? 'short_term';
+  bool get isLongtermEligible => _user?.isLongtermEligible ?? false;
+  bool get isLongTermPaused => _user?.isLongTermPaused ?? false;
+
+  // Account restriction, read from the already-loaded user. Display only.
+  bool get isSuspended => _user?.isSuspended() ?? false;
+  String? get suspensionReason => _user?.suspensionReason;
+  DateTime? get suspendedUntil => _user?.suspendedUntil;
   String get githubUrl => _user?.githubUrl ?? '';
   String get linkedinUrl => _user?.linkedinUrl ?? '';
   String get portfolioUrl => _user?.portfolioUrl ?? '';
@@ -59,6 +90,9 @@ class UserProvider with ChangeNotifier {
   // ── Seller eligibility (see SellerRules — the single source of truth) ──
   SellerEligibility get sellerEligibility => SellerRules.check(age);
   bool get canSell => sellerEligibility == SellerEligibility.eligible;
+
+  /// Whether seller screens (feed, seller navigation) may be shown.
+  bool get canUseSellerScreens => SellerRules.isSellingRole(role) && canSell;
 
   /// True for a Seller/Both account whose date of birth was never captured
   /// (e.g. the app was closed before Profile Setup finished). Such an account
@@ -205,6 +239,7 @@ bool get showVerifiedBadge {
   Future<void> loadStats() async {
     if (_user == null || uid.isEmpty) return;
     _isLoadingStats = true;
+    _statsFailed = false;
     notifyListeners();
     try {
       final stats = await _statsService.computeStats(uid);
@@ -218,8 +253,31 @@ bool get showVerifiedBadge {
       );
     } catch (e) {
       debugPrint('UserProvider.loadStats error: $e');
+      _statsFailed = true;
     } finally {
       _isLoadingStats = false;
+      notifyListeners();
+    }
+  }
+
+  /// Loads the ratings / written feedback the current user has received from
+  /// the existing `users/{uid}/ratings` subcollection. Read-only.
+  Future<void> loadFeedback() async {
+    if (_user == null || uid.isEmpty) return;
+    final requestedUid = uid;
+    _isLoadingFeedback = true;
+    _feedbackFailed = false;
+    notifyListeners();
+    try {
+      final items = await _statsService.fetchFeedback(requestedUid);
+      // Ignore a result that arrives after logout / account switch.
+      if (uid == requestedUid && _user != null) _feedback = items;
+    } catch (e) {
+      debugPrint('UserProvider.loadFeedback error: $e');
+      _feedbackFailed = true;
+    } finally {
+      _isLoadingFeedback = false;
+      _feedbackLoaded = true;
       notifyListeners();
     }
   }
@@ -351,6 +409,11 @@ if (profileImage != null) {
     _profileImageFile = null;
     _coverImageFile = null;
     _blockedUserIds = {};
+    _statsFailed = false;
+    _feedback = const [];
+    _isLoadingFeedback = false;
+    _feedbackFailed = false;
+    _feedbackLoaded = false;
     notifyListeners();
   }
 

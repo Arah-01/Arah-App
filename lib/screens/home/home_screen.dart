@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:provider/provider.dart';
 
+import '../../app/widgets/account_status_banner.dart';
 import '../../app/theme/midnight_scope.dart';
 import '../../app/theme/midnight_teal.dart';
 import '../../app/widgets/bottom_nav_bar.dart';
@@ -127,6 +128,18 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
     );
   }
 
+  /// Tapping a person in search opens their profile (Message lives there).
+  void _openUserProfile(UserModel user) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OtherUserProfileScreen(user: user, isSeller: false),
+      ),
+    );
+  }
+
+  // Kept for reference: opens the chat room directly.
+  // ignore: unused_element
   Future<void> _openChatWithUser(UserModel user) async {
     final myUid = context.read<UserProvider>().uid;
     final firestoreService = FirestoreService();
@@ -233,6 +246,7 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   slivers: [
+                    const SliverToBoxAdapter(child: AccountStatusBanner()),
                     SliverToBoxAdapter(
                       child: BuyerHomeHeader(
                         firstName: firstName,
@@ -272,7 +286,7 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
                     SliverToBoxAdapter(
                       child: BuyerPeopleResults(
                         controller: _userSearch,
-                        onUserTap: _openChatWithUser,
+                        onUserTap: _openUserProfile,
                       ),
                     ),
                     if (activeOrders.isNotEmpty)

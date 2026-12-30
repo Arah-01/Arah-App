@@ -6,16 +6,20 @@ import '../../app/theme/midnight_teal.dart';
 import '../../app/widgets/brand/arah_ui.dart';
 import '../../provider/order_provider.dart';
 import '../../provider/user_provider.dart';
+import '../../utils/delivery_rules.dart';
+import '../../utils/payment_rules.dart';
+import '../reviews/rating_flow.dart';
 import 'buyer_orders_widgets.dart'
     show BuyerActionButton, BuyerActionStyle, BuyerAvatar;
+import 'order_phase_widgets.dart';
 import 'seller_orders_widgets.dart';
+import 'submit_work_screen.dart';
 
 /// Seller's view of a single order: what to do next, what they earn, the
 /// journey so far and the actions available now.
 ///
-/// Presentation only. "Mark as delivered" calls the same
-/// [OrderProvider.markDelivered] the previous details screen called; no
-/// status logic lives here.
+/// Presentation only; no status logic lives here. "Mark as delivered" is
+/// turned off by [kDeliveryAvailable].
 class SellerOrderDetailView extends StatefulWidget {
   final OrderModel order;
   const SellerOrderDetailView({super.key, required this.order});
@@ -65,6 +69,31 @@ class _SellerOrderDetailViewState extends State<SellerOrderDetailView> {
                   const SizedBox(height: 14),
                   _NoticeCard(status: status),
                   const SizedBox(height: 14),
+                  if (RatingFlow.canRate(order, isSeller: true)) ...[
+                    RatingReminderCard(order: order, isSeller: true),
+                    const SizedBox(height: 14),
+                  ],
+                  if (!order.isRejected && !order.isRefunded) ...[
+                    OrderDeadlineCard(order: order),
+                    const SizedBox(height: 14),
+                  ],
+                  if (order.fundsHeld) ...[
+                    const DisputeStatusCard(),
+                    const SizedBox(height: 14),
+                  ],
+                  if (order.isInEscrow) ...[
+                    OrderLinkCard(
+                      icon: Icons.upload_file_outlined,
+                      title: 'Submit work',
+                      subtitle: 'Preview only. Files are not sent yet.',
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => SubmitWorkScreen(order: order)),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                   _EarningsCard(order: order),
                   const SizedBox(height: 14),
                   _JourneyCard(order: order, status: status),
@@ -98,21 +127,32 @@ class _SellerOrderDetailViewState extends State<SellerOrderDetailView> {
     // Waiting states are shown as a quiet, non-interactive status button
     // (same as before); the buyer's move is next.
     String? waiting;
-    if (o.isPendingApproval) waiting = 'Waiting for buyer to accept';
-    if (o.isAwaitingPayment) waiting = 'Waiting for buyer payment';
-    if (o.isDelivered) waiting = 'Waiting for buyer approval';
+    if (o.isPendingApproval) waiting = 'Waiting for buyer approval';
+    if (o.isAwaitingPayment) waiting = 'Payment temporarily unavailable';
+    if (o.isDelivered) {
+      waiting = kPayoutAvailable
+          ? 'Waiting for buyer approval'
+          : 'Approval temporarily unavailable';
+    }
 
     if (o.isInEscrow) {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          BuyerActionButton(
-            label: 'Mark as delivered',
-            icon: Icons.local_shipping_outlined,
-            style: BuyerActionStyle.primary,
-            loading: _busy,
-            onPressed: _busy ? null : () => _confirmMarkDelivered(o),
-          ),
+          if (kDeliveryAvailable)
+            BuyerActionButton(
+              label: 'Mark as delivered',
+              icon: Icons.local_shipping_outlined,
+              style: BuyerActionStyle.primary,
+              loading: _busy,
+              onPressed: _busy ? null : () => _confirmMarkDelivered(o),
+            )
+          else
+            const PreviewNotice(
+              message: 'Work submission is temporarily unavailable until '
+                  "secure upload is ready, so this order can't be marked as "
+                  'delivered yet.',
+            ),
           const SizedBox(height: 10),
           chat,
         ],
@@ -151,8 +191,8 @@ class _SellerOrderDetailViewState extends State<SellerOrderDetailView> {
       builder: (ctx) => AlertDialog(
         title: const Text('Mark as delivered?'),
         content: const Text(
-          'The buyer will be notified to review your work and approve the '
-          'release of payment.',
+          'The buyer will be notified to review your work. Payment is not '
+          'verified.',
         ),
         actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         actions: [
@@ -241,12 +281,20 @@ class _HeroCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              SellerStatusBadge(status: status),
-              const Spacer(),
-              if (ref != null) Text(ref, style: MT.caption),
-            ],
+          // Full width so spaceBetween applies; the order number drops to
+          // its own line when both don't fit side by side.
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                SellerStatusBadge(status: status),
+                if (ref != null) Text(ref, style: MT.caption),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           Text(order.title, style: MT.title.copyWith(fontSize: 20)),
@@ -345,7 +393,7 @@ class _EarningsCard extends StatelessWidget {
               const SizedBox(width: 8),
               Semantics(
                 header: true,
-                child: Text('Your earnings',
+                child: Text('Price breakdown',
                     style: MT.title.copyWith(fontSize: 16)),
               ),
             ],
@@ -359,12 +407,13 @@ class _EarningsCard extends StatelessWidget {
             padding: EdgeInsets.symmetric(vertical: 12),
             child: Divider(height: 1, color: MT.border),
           ),
-          _row('You receive', formatCurrency(order.sellerNetAmount), bold: true),
+          _row('Your share (estimate)', formatCurrency(order.sellerNetAmount), bold: true),
           if (pending) ...[
             const SizedBox(height: 12),
-            Text(
-              "This is what you'll be paid once the buyer approves and "
-              'releases the payment.',
+            const Text(
+              kPayoutAvailable
+                  ? 'Estimate only. Payment and payout are not verified.'
+                  : kPayoutUnavailableMessage,
               style: MT.caption,
             ),
           ],
@@ -383,9 +432,9 @@ class _EarningsCard extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '${formatCurrency(order.sellerNetAmount)} released to '
-                      'your account'
-                      '${order.releasedAt != null ? ' on ${DateFormat('d MMM, h:mm a').format(order.releasedAt!)}' : ''}.',
+                      'Marked completed'
+                      '${order.releasedAt != null ? ' on ${DateFormat('d MMM, h:mm a').format(order.releasedAt!)}' : ''}. '
+                      'Payout not verified.',
                       style:
                           MT.label.copyWith(fontSize: 12.5, color: MT.sage),
                     ),
@@ -427,8 +476,8 @@ class _JourneyCard extends StatelessWidget {
     if (order.isRefunded) {
       return [
         const _JourneyStep('Request', _StepState.done),
-        _JourneyStep('Payment', _StepState.done, _fmt(order.paidAt)),
-        _JourneyStep('Refunded', _StepState.failed, _fmt(order.refundedAt)),
+        const _JourneyStep(
+            'Closed', _StepState.failed, 'Refund not verified'),
       ];
     }
 
@@ -444,13 +493,17 @@ class _JourneyCard extends StatelessWidget {
         case 0:
           return current ? 'Waiting for a response' : null;
         case 1:
-          return current ? 'Waiting for the buyer to pay' : _fmt(order.paidAt);
+          return current ? 'Payment is not verified' : null;
         case 2:
-          return current ? 'Payment secured — time to deliver' : null;
+          if (!current) return null;
+          return kDeliveryAvailable
+              ? 'Payment is not verified'
+              : 'Payment not verified. Delivery is temporarily unavailable';
         case 3:
-          return current
+          if (!current) return _fmt(order.deliveredAt);
+          return kPayoutAvailable
               ? 'Waiting for the buyer to approve'
-              : _fmt(order.deliveredAt);
+              : 'Approval is temporarily unavailable';
         case 4:
           return _fmt(order.releasedAt);
       }
@@ -619,8 +672,7 @@ class _RefundCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Refunded — ${formatCurrency(order.amountValue)} returned '
-                  'to the buyer',
+                  'Recorded as refunded. Refund not verified.',
                   style: MT.label
                       .copyWith(color: MT.error, fontWeight: FontWeight.w600),
                 ),

@@ -9,6 +9,8 @@ import '../../app/widgets/brand/arah_motion.dart';
 import '../../app/widgets/brand/arah_ui.dart';
 import '../../provider/order_provider.dart';
 import '../../provider/user_provider.dart';
+import '../reviews/rating_flow.dart';
+import 'order_history_screen.dart';
 import 'seller_order_detail_view.dart';
 import 'seller_orders_widgets.dart';
 
@@ -16,8 +18,8 @@ import 'seller_orders_widgets.dart';
 ///
 /// Purely presentational. It reads [OrderProvider] like the previous screen
 /// did (same active / completed lists, loading and error flags, retry) and
-/// calls the same accept / reject / rating methods. The Requests / Active
-/// split is only a grouping of the active list by each order's status.
+/// calls the same rating method; applications are decided by the buyer. The
+/// Requests / Active split only groups the active list by order status.
 class SellerOrdersView extends StatefulWidget {
   const SellerOrdersView({super.key});
 
@@ -29,9 +31,6 @@ class _SellerOrdersViewState extends State<SellerOrdersView> {
   /// null until the seller picks a tab; then we open on Requests if there
   /// are any, otherwise on Active.
   SellerOrderGroup? _picked;
-
-  /// Orders with an accept / decline call in flight.
-  final Set<String> _busyIds = {};
 
   void _selectTab(SellerOrderGroup g) {
     if (_picked == g) return;
@@ -133,10 +132,27 @@ class _SellerOrdersViewState extends State<SellerOrdersView> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                       MT.pageHPadding, 20, MT.pageHPadding, 0),
-                  child: Semantics(
-                    header: true,
-                    child: Text('My Work',
-                        style: MT.display.copyWith(fontSize: 28)),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          child: Text('My Work',
+                              style: MT.display.copyWith(fontSize: 28)),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Order history',
+                        icon: const Icon(Icons.history_rounded,
+                            color: MT.champagne),
+                        onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const OrderHistoryScreen(
+                                  isSeller: true)),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 if (ready)
@@ -184,27 +200,28 @@ class _SellerOrdersViewState extends State<SellerOrdersView> {
   String _emptyMessage(SellerOrderGroup g) {
     switch (g) {
       case SellerOrderGroup.requests:
-        return 'Requests and orders waiting for payment will appear here.';
+        return 'Requests and accepted orders will appear here.';
       case SellerOrderGroup.active:
-        return 'Tasks assigned to you will appear here once the buyer has '
-            'paid.';
+        return 'Active orders will appear here.';
       case SellerOrderGroup.past:
-        return 'Released, refunded and declined orders will appear here.';
+        return 'Completed, closed and declined orders will appear here.';
     }
   }
 
   Widget _card(BuildContext context, OrderModel order) {
-    final canRate = order.status == OrderStatus.completed && !order.ratedBySeller;
+    final canRate = RatingFlow.canRate(order, isSeller: true);
     return SellerOrderCard(
       key: ValueKey(order.id),
       order: order,
-      busy: _busyIds.contains(order.id),
       onOpen: () => _openDetail(context, order),
       onChat: () =>
           openSellerOrderChat(context, order, context.read<UserProvider>().uid),
-      onRate: canRate ? () => _rate(context, order) : null,
-      onAccept: () => _accept(order),
-      onDecline: () => _decline(order),
+      onRate: canRate
+          ? () async {
+              await RatingFlow.rate(context, order, isSeller: true);
+              if (mounted) setState(() {});
+            }
+          : null,
     );
   }
 
@@ -213,83 +230,6 @@ class _SellerOrdersViewState extends State<SellerOrdersView> {
       context,
       MaterialPageRoute(builder: (_) => SellerOrderDetailView(order: order)),
     );
-  }
-
-  Future<void> _accept(OrderModel order) async {
-    final provider = context.read<OrderProvider>();
-    setState(() => _busyIds.add(order.id));
-    try {
-      await provider.acceptOrder(order.id);
-    } finally {
-      if (mounted) setState(() => _busyIds.remove(order.id));
-    }
-  }
-
-  Future<void> _decline(OrderModel order) async {
-    final provider = context.read<OrderProvider>();
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Decline this request?'),
-        content: Text(
-          '"${order.title}" will be marked as rejected. This can\'t be '
-          'undone.',
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: MT.error,
-              foregroundColor: MT.bg,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-            child: const Text('Decline'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true || !mounted) return;
-
-    setState(() => _busyIds.add(order.id));
-    try {
-      await provider.rejectOrder(order.id);
-    } finally {
-      if (mounted) setState(() => _busyIds.remove(order.id));
-    }
-  }
-
-  Future<void> _rate(BuildContext context, OrderModel order) async {
-    final currentUid = context.read<UserProvider>().uid;
-    final provider = context.read<OrderProvider>();
-    final result = await showDialog<_RatingResult>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _RatingDialog(buyerName: sellerOrderBuyerName(order)),
-    );
-    if (result == null) return;
-
-    try {
-      await provider.saveRating(
-        orderId: order.id,
-        ratedUserId: order.buyerId,
-        raterId: currentUid,
-        rating: result.rating,
-        isBuyerRating: false,
-        reviewText: result.review,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(this.context).showSnackBar(
-        const SnackBar(content: Text('Thanks — your rating was submitted.')),
-      );
-    } catch (_) {
-      // Rating is optional; a failure here must not interrupt the seller.
-    }
   }
 }
 
@@ -317,7 +257,9 @@ class _Overview extends StatelessWidget {
 
     final todo = <String>[
       if (newRequests > 0)
-        newRequests == 1 ? '1 new request' : '$newRequests new requests',
+        newRequests == 1
+            ? '1 awaiting approval'
+            : '$newRequests awaiting approval',
       if (toDeliver > 0) '$toDeliver ready to deliver',
     ];
 
@@ -337,21 +279,23 @@ class _Overview extends StatelessWidget {
               children: [
                 Expanded(
                   child: _Metric(
-                    label: 'In escrow',
+                    label: 'In progress',
                     value: formatCurrency(heldTotal),
-                    caption: held.length == 1 ? '1 order' : '${held.length} orders',
-                    icon: Icons.lock_outline_rounded,
+                    caption: held.length == 1
+                        ? '1 order, unverified'
+                        : '${held.length} orders, unverified',
+                    icon: Icons.info_outline_rounded,
                     accent: MT.champagne,
                   ),
                 ),
                 const VerticalDivider(width: 28, thickness: 1, color: MT.border),
                 Expanded(
                   child: _Metric(
-                    label: 'Released',
+                    label: 'Completed',
                     value: formatCurrency(releasedTotal),
                     caption: released.length == 1
-                        ? '1 order'
-                        : '${released.length} orders',
+                        ? '1 order, unverified'
+                        : '${released.length} orders, unverified',
                     icon: Icons.check_circle_outline_rounded,
                     accent: MT.sage,
                   ),
@@ -359,6 +303,11 @@ class _Overview extends StatelessWidget {
               ],
             ),
           ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Amounts are estimated shares, not verified payments or payouts.',
+          style: MT.caption,
         ),
         if (todo.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -670,129 +619,3 @@ class _SkeletonCard extends StatelessWidget {
   }
 }
 
-// ── Rating ────────────────────────────────────────────────────────────────
-
-class _RatingResult {
-  final double rating;
-  final String review;
-  const _RatingResult(this.rating, this.review);
-}
-
-class _RatingDialog extends StatefulWidget {
-  final String buyerName;
-  const _RatingDialog({required this.buyerName});
-
-  @override
-  State<_RatingDialog> createState() => _RatingDialogState();
-}
-
-class _RatingDialogState extends State<_RatingDialog> {
-  final TextEditingController _review = TextEditingController();
-  int _rating = 0;
-
-  static const _labels = ['', 'Poor', 'Fair', 'Good', 'Great', 'Excellent'];
-
-  @override
-  void dispose() {
-    _review.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
-      title: Column(
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: MT.champagne.withValues(alpha: 0.14),
-            ),
-            child: const Icon(Icons.star_rounded, color: MT.champagne, size: 30),
-          ),
-          const SizedBox(height: 14),
-          const Text('Rate your experience', textAlign: TextAlign.center),
-        ],
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'How was your experience working with ${widget.buyerName}?',
-              textAlign: TextAlign.center,
-              style: MT.body.copyWith(fontSize: 14),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (var i = 1; i <= 5; i++)
-                  IconButton(
-                    tooltip: '$i star${i == 1 ? '' : 's'}',
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints.tightFor(width: 42, height: 46),
-                    iconSize: 32,
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _rating = i);
-                    },
-                    icon: Icon(
-                      _rating >= i
-                          ? Icons.star_rounded
-                          : Icons.star_outline_rounded,
-                      color: _rating >= i ? MT.champagne : MT.textSecondary,
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _rating == 0 ? 'Tap a star to rate' : _labels[_rating],
-              style: MT.label.copyWith(
-                color: _rating == 0 ? MT.textSecondary : MT.champagne,
-              ),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _review,
-              maxLines: 3,
-              textCapitalization: TextCapitalization.sentences,
-              decoration:
-                  const InputDecoration(hintText: 'Write a review (optional)'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-      actionsPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Skip'),
-        ),
-        FilledButton(
-          onPressed: _rating == 0
-              ? null
-              : () => Navigator.pop(
-                    context,
-                    _RatingResult(_rating.toDouble(), _review.text.trim()),
-                  ),
-          style: FilledButton.styleFrom(
-            backgroundColor: MT.champagne,
-            foregroundColor: MT.bg,
-            disabledBackgroundColor: MT.champagne.withValues(alpha: 0.3),
-            disabledForegroundColor: MT.bg.withValues(alpha: 0.6),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-          child: const Text('Submit rating'),
-        ),
-      ],
-    );
-  }
-}

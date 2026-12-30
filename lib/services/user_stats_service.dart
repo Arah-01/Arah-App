@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../models/rating_feedback_model.dart';
+
 /// Result of a stats computation. All fields are real, derived values —
 /// never hardcoded placeholders. A field is `null`/`0` when there isn't
 /// enough underlying data yet, rather than showing a fake number.
@@ -108,6 +110,46 @@ class UserStatsService {
       avgCompletionTimeMinutes: avgCompletionTimeMinutes,
       responseRate: responseRate,
     );
+  }
+
+  /// Ratings + written feedback [uid] has received, newest first, read from
+  /// the existing `users/{uid}/ratings` subcollection (no new collection).
+  ///
+  /// Errors on the ratings read PROPAGATE so the UI can show an error state.
+  /// Resolving the rater's display name is best-effort: if a rater's profile
+  /// can't be read, that entry is still returned (without a name).
+  Future<List<RatingFeedback>> fetchFeedback(String uid,
+      {int limit = 20}) async {
+    if (uid.isEmpty) return const [];
+
+    final snap = await _db
+        .collection('users')
+        .doc(uid)
+        .collection('ratings')
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .get();
+
+    final items = <RatingFeedback>[];
+    for (final doc in snap.docs) {
+      final item = RatingFeedback.tryParse(doc.data(), doc.id);
+      if (item != null) items.add(item);
+    }
+
+    final raterIds =
+        items.map((i) => i.raterId).where((id) => id.isNotEmpty).toSet();
+    final names = <String, String>{};
+    await Future.wait(raterIds.map((id) async {
+      try {
+        final doc = await _db.collection('users').doc(id).get();
+        final name = (doc.data()?['name'] ?? '').toString().trim();
+        if (name.isNotEmpty) names[id] = name;
+      } catch (_) {
+        // Best-effort only.
+      }
+    }));
+
+    return [for (final i in items) i.withRaterName(names[i.raterId] ?? '')];
   }
 
   Future<List<QueryDocumentSnapshot>> _completedOrdersFor(String uid) async {

@@ -6,13 +6,21 @@ import '../../app/theme/midnight_teal.dart';
 import '../../app/widgets/brand/arah_ui.dart';
 import '../../provider/order_provider.dart';
 import '../../provider/user_provider.dart';
+import '../../utils/order_rules.dart';
+import '../../utils/payment_rules.dart';
+import '../../utils/seller_rules.dart';
+import '../disputes/raise_dispute_screen.dart';
+import '../reviews/rating_flow.dart';
 import 'buyer_orders_widgets.dart';
+import 'checkout_preview_screen.dart';
+import 'order_phase_widgets.dart';
+import 'submitted_work_view.dart';
 
 /// Buyer's view of a single order: where it stands, what happens next,
 /// the full journey, the payment breakdown and the actions available now.
 ///
-/// Presentation only. Pay / release / refund call the same [OrderProvider]
-/// methods the previous details screen called; no status logic lives here.
+/// Presentation only; no status logic lives here. Pay, refund and release are
+/// turned off by the switches in payment_rules.dart.
 class BuyerOrderDetailView extends StatefulWidget {
   final OrderModel order;
   const BuyerOrderDetailView({super.key, required this.order});
@@ -21,7 +29,7 @@ class BuyerOrderDetailView extends StatefulWidget {
   State<BuyerOrderDetailView> createState() => _BuyerOrderDetailViewState();
 }
 
-enum _Busy { none, pay, release, refund }
+enum _Busy { none, pay, release, refund, accept, reject }
 
 class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
   _Busy _busy = _Busy.none;
@@ -66,9 +74,59 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
                   const SizedBox(height: 14),
                   _NoticeCard(status: status),
                   const SizedBox(height: 14),
+                  if (RatingFlow.canRate(order, isSeller: false)) ...[
+                    RatingReminderCard(order: order, isSeller: false),
+                    const SizedBox(height: 14),
+                  ],
+                  if (!order.isRejected && !order.isRefunded) ...[
+                    OrderDeadlineCard(order: order),
+                    const SizedBox(height: 14),
+                  ],
+                  if (order.isAwaitingPayment) ...[
+                    OrderLinkCard(
+                      icon: Icons.receipt_long_outlined,
+                      title: 'Checkout preview',
+                      subtitle: 'Breakdown and payment status. Pay is off.',
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) =>
+                                CheckoutPreviewScreen(order: order)),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (order.isDelivered || order.isCompleted) ...[
+                    OrderLinkCard(
+                      icon: Icons.folder_open_outlined,
+                      title: 'Submitted work',
+                      subtitle: 'Delivery date and files',
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => SubmittedWorkView(order: order)),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                   _JourneyCard(order: order, status: status),
                   const SizedBox(height: 14),
                   _BreakdownCard(order: order),
+                  if (order.fundsHeld) ...[
+                    const SizedBox(height: 14),
+                    const DisputeStatusCard(),
+                    const SizedBox(height: 14),
+                    OrderLinkCard(
+                      icon: Icons.flag_outlined,
+                      title: 'Raise a dispute',
+                      subtitle: 'Preview only. Disputes are not filed yet.',
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => RaiseDisputeScreen(order: order)),
+                      ),
+                    ),
+                  ],
                   if (order.isRefunded) ...[
                     const SizedBox(height: 14),
                     _RefundCard(order: order),
@@ -95,25 +153,63 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
       onPressed:
           _isBusy ? null : () => openBuyerOrderChat(context, o, currentUid),
     );
-    final refund = BuyerActionButton(
-      label: 'Request refund',
-      icon: Icons.replay_rounded,
-      style: BuyerActionStyle.danger,
-      loading: _busy == _Busy.refund,
-      onPressed: _isBusy ? null : () => _showRefundDialog(o),
-    );
+    final Widget refund = kRefundAvailable
+        ? BuyerActionButton(
+            label: 'Request refund',
+            icon: Icons.replay_rounded,
+            style: BuyerActionStyle.danger,
+            loading: _busy == _Busy.refund,
+            onPressed: _isBusy ? null : () => _showRefundDialog(o),
+          )
+        : const PreviewNotice(message: kRefundUnavailableMessage);
+
+    if (o.isPendingApproval) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: BuyerActionButton(
+                  label: 'Reject',
+                  icon: Icons.close_rounded,
+                  style: BuyerActionStyle.danger,
+                  loading: _busy == _Busy.reject,
+                  onPressed: _isBusy ? null : () => _confirmReject(o),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: BuyerActionButton(
+                  label: 'Accept',
+                  icon: Icons.check_rounded,
+                  style: BuyerActionStyle.primary,
+                  loading: _busy == _Busy.accept,
+                  onPressed: _isBusy ? null : () => _accept(o),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          chat,
+        ],
+      );
+    }
 
     if (o.isAwaitingPayment) {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          BuyerActionButton(
-            label: 'Pay ${formatCurrency(o.amountValue)} to fund escrow',
-            icon: Icons.lock_outline_rounded,
-            style: BuyerActionStyle.primary,
-            loading: _busy == _Busy.pay,
-            onPressed: _isBusy ? null : () => _showPaymentSheet(o),
-          ),
+          if (kPaymentAvailable)
+            BuyerActionButton(
+              label: 'Pay ${formatCurrency(o.amountValue)}',
+              icon: Icons.lock_outline_rounded,
+              style: BuyerActionStyle.primary,
+              loading: _busy == _Busy.pay,
+              onPressed: _isBusy ? null : () => _showPaymentSheet(o),
+            )
+          else
+            const PreviewNotice(message: kPaymentUnavailableMessage),
           const SizedBox(height: 10),
           BuyerActionButton(
             label: 'Chat with $seller',
@@ -126,34 +222,25 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
     }
 
     if (o.isInEscrow) {
-      return Row(
-        children: [
-          Expanded(child: chat),
-          const SizedBox(width: 10),
-          Expanded(child: refund),
-        ],
-      );
+      return _chatAndRefund(chat, refund);
     }
 
     if (o.isDelivered) {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          BuyerActionButton(
-            label: 'Approve & release payment',
-            icon: Icons.check_circle_outline_rounded,
-            style: BuyerActionStyle.primary,
-            loading: _busy == _Busy.release,
-            onPressed: _isBusy ? null : () => _confirmRelease(o),
-          ),
+          if (kPayoutAvailable)
+            BuyerActionButton(
+              label: 'Approve & release payment',
+              icon: Icons.check_circle_outline_rounded,
+              style: BuyerActionStyle.primary,
+              loading: _busy == _Busy.release,
+              onPressed: _isBusy ? null : () => _confirmRelease(o),
+            )
+          else
+            const PreviewNotice(message: kPayoutUnavailableMessage),
           const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(child: chat),
-              const SizedBox(width: 10),
-              Expanded(child: refund),
-            ],
-          ),
+          _chatAndRefund(chat, refund),
         ],
       );
     }
@@ -165,11 +252,88 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
     );
   }
 
+  /// Side by side when both are buttons; stacked under the notice otherwise.
+  Widget _chatAndRefund(Widget chat, Widget refund) {
+    if (kRefundAvailable) {
+      return Row(
+        children: [
+          Expanded(child: chat),
+          const SizedBox(width: 10),
+          Expanded(child: refund),
+        ],
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [refund, const SizedBox(height: 10), chat],
+    );
+  }
+
   void _toast(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _accept(OrderModel o) => _decide(
+        _Busy.accept,
+        () => context.read<OrderProvider>().acceptOrder(o.id),
+        'Application accepted. Payment is not verified yet.',
+      );
+
+  Future<void> _confirmReject(OrderModel o) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reject this application?'),
+        content: Text(
+          'The application for "${o.title}" will be rejected. This can\'t '
+          'be undone.',
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: MT.error,
+              foregroundColor: MT.bg,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text('Reject'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    await _decide(
+      _Busy.reject,
+      () => context.read<OrderProvider>().rejectOrder(o.id),
+      'Application rejected.',
+    );
+  }
+
+  Future<void> _decide(
+      _Busy busy, Future<void> Function() action, String success) async {
+    setState(() => _busy = busy);
+    try {
+      await action();
+      _toast(success);
+    } on OrderActionException catch (e) {
+      _toast(e.message);
+    } on SellerRestrictionException catch (e) {
+      _toast(e.message);
+    } catch (_) {
+      _toast('Something went wrong. Check your connection and try again.');
+    } finally {
+      if (mounted) setState(() => _busy = _Busy.none);
+    }
   }
 
   Future<void> _showPaymentSheet(OrderModel o) async {
@@ -196,7 +360,7 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
                   const Icon(Icons.lock_outline_rounded,
                       color: MT.champagne, size: 22),
                   const SizedBox(width: 10),
-                  Text('Fund escrow', style: MT.title.copyWith(fontSize: 20)),
+                  Text('Payment', style: MT.title.copyWith(fontSize: 20)),
                 ],
               ),
               const SizedBox(height: 18),
@@ -208,11 +372,11 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
                 padding: EdgeInsets.symmetric(vertical: 12),
                 child: Divider(height: 1, color: MT.border),
               ),
-              _row('You pay', formatCurrency(o.amountValue), bold: true),
+              _row('Order total', formatCurrency(o.amountValue), bold: true),
               const SizedBox(height: 12),
               Text(
-                'This amount is held safely in escrow and only released to '
-                'the seller once you approve the completed work.',
+                "Payment can't be verified in the app yet. No amount is "
+                'confirmed as received or held.',
                 style: MT.caption,
               ),
               const SizedBox(height: 22),
@@ -239,7 +403,7 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
     setState(() => _busy = _Busy.pay);
     try {
       await context.read<OrderProvider>().payOrder(o.id);
-      _toast('Payment successful — your funds are held in escrow.');
+      _toast('Payment request sent. Payment is not verified.');
     } catch (_) {
       _toast("Payment couldn't be completed. Please try again.");
     } finally {
@@ -253,8 +417,9 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
       builder: (ctx) => AlertDialog(
         title: const Text('Approve & release payment?'),
         content: Text(
-          'This releases ${formatCurrency(o.sellerNetAmount)} to the seller '
-          '(after the 9% platform commission) and cannot be undone.',
+          'This approves the work and requests a payout of '
+          '${formatCurrency(o.sellerNetAmount)} (after the 9% platform '
+          "commission). The app can't verify the payout.",
         ),
         actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         actions: [
@@ -280,7 +445,7 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
     setState(() => _busy = _Busy.release);
     try {
       await context.read<OrderProvider>().releaseOrder(o.id, o.taskId);
-      _toast('Payment released. Your order is complete.');
+      _toast('Approval sent. Payout is not verified.');
     } catch (_) {
       _toast('Something went wrong. Please try again.');
     } finally {
@@ -301,7 +466,7 @@ class _BuyerOrderDetailViewState extends State<BuyerOrderDetailView> {
       await context
           .read<OrderProvider>()
           .requestRefund(o.id, o.taskId, reason: reason);
-      _toast('Refund processed. The task is back on the marketplace.');
+      _toast('Refund request sent. The refund is not verified.');
     } catch (_) {
       _toast('Something went wrong. Please try again.');
     } finally {
@@ -337,8 +502,8 @@ class _RefundDialogState extends State<_RefundDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${widget.amount} held in escrow will be returned to you and '
-              'this task will be reopened for reassignment.',
+              'Request a refund of ${widget.amount} and reopen this task. '
+              "The app can't verify that money is returned.",
               style: MT.body.copyWith(fontSize: 14),
             ),
             const SizedBox(height: 16),
@@ -365,7 +530,7 @@ class _RefundDialogState extends State<_RefundDialog> {
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
-          child: const Text('Confirm refund'),
+          child: const Text('Request refund'),
         ),
       ],
     );
@@ -426,12 +591,20 @@ class _HeroCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              BuyerStatusBadge(status: status),
-              const Spacer(),
-              if (ref != null) Text(ref, style: MT.caption),
-            ],
+          // Full width so spaceBetween applies; the order number drops to
+          // its own line when both don't fit side by side.
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                BuyerStatusBadge(status: status),
+                if (ref != null) Text(ref, style: MT.caption),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           Text(order.title, style: MT.title.copyWith(fontSize: 20)),
@@ -537,8 +710,8 @@ class _JourneyCard extends StatelessWidget {
     if (order.isRefunded) {
       return [
         const _JourneyStep('Requested', _StepState.done),
-        _JourneyStep('Payment', _StepState.done, _fmt(order.paidAt)),
-        _JourneyStep('Refunded', _StepState.failed, _fmt(order.refundedAt)),
+        const _JourneyStep(
+            'Closed', _StepState.failed, 'Refund not verified'),
       ];
     }
 
@@ -554,11 +727,11 @@ class _JourneyCard extends StatelessWidget {
           return s == _StepState.current ? 'Waiting for your approval' : null;
         case 1:
           return s == _StepState.current
-              ? 'Waiting for your payment'
-              : _fmt(order.paidAt);
+              ? 'Payment is not verified'
+              : null;
         case 2:
           return s == _StepState.current
-              ? 'The seller is working on your order'
+              ? 'Payment is not verified'
               : null;
         case 3:
           return s == _StepState.current
@@ -734,7 +907,7 @@ class _BreakdownCard extends StatelessWidget {
               Semantics(
                 header: true,
                 child:
-                    Text('Payment breakdown', style: MT.title.copyWith(fontSize: 16)),
+                    Text('Price breakdown', style: MT.title.copyWith(fontSize: 16)),
               ),
             ],
           ),
@@ -747,13 +920,13 @@ class _BreakdownCard extends StatelessWidget {
             padding: EdgeInsets.symmetric(vertical: 12),
             child: Divider(height: 1, color: MT.border),
           ),
-          _row('Seller receives', formatCurrency(order.sellerNetAmount),
+          _row('Seller share (estimate)', formatCurrency(order.sellerNetAmount),
               bold: true),
           if (pending) ...[
             const SizedBox(height: 12),
             Text(
-              'The seller receives this amount after the 9% platform '
-              'commission is deducted from your payment.',
+              'Estimate after the 9% platform commission. Payment and payout '
+              'are not verified.',
               style: MT.caption,
             ),
           ],
@@ -772,8 +945,9 @@ class _BreakdownCard extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Payment released to the seller'
-                      '${order.releasedAt != null ? ' on ${DateFormat('d MMM, h:mm a').format(order.releasedAt!)}' : ''}.',
+                      'Marked completed'
+                      '${order.releasedAt != null ? ' on ${DateFormat('d MMM, h:mm a').format(order.releasedAt!)}' : ''}. '
+                      'Payout not verified.',
                       style: MT.label
                           .copyWith(fontSize: 12.5, color: MT.sage),
                     ),
@@ -811,7 +985,7 @@ class _RefundCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Refunded — ${formatCurrency(order.amountValue)} returned',
+                  'Recorded as refunded. Refund not verified.',
                   style: MT.label.copyWith(
                       color: MT.error, fontWeight: FontWeight.w600),
                 ),

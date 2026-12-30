@@ -9,7 +9,9 @@ import '../../app/widgets/brand/arah_motion.dart';
 import '../../app/widgets/brand/arah_ui.dart';
 import '../../provider/order_provider.dart';
 import '../../provider/user_provider.dart';
+import '../reviews/rating_flow.dart';
 import '../home/home_screen.dart';
+import 'order_history_screen.dart';
 import 'buyer_order_detail_view.dart';
 import 'buyer_orders_widgets.dart';
 
@@ -73,7 +75,7 @@ class _BuyerOrdersViewState extends State<BuyerOrdersView> {
           title: _showActive ? 'No active orders' : 'No past orders yet',
           message: _showActive
               ? 'Assign a seller in chat to create an order.'
-              : 'Completed, refunded and declined orders will appear here.',
+              : 'Completed, closed and declined orders will appear here.',
           actions: [
             if (_showActive)
               ArahOutlinedButton(
@@ -122,10 +124,27 @@ class _BuyerOrdersViewState extends State<BuyerOrdersView> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                       MT.pageHPadding, 20, MT.pageHPadding, 0),
-                  child: Semantics(
-                    header: true,
-                    child: Text('My Orders',
-                        style: MT.display.copyWith(fontSize: 28)),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          child: Text('My Orders',
+                              style: MT.display.copyWith(fontSize: 28)),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Order history',
+                        icon: const Icon(Icons.history_rounded,
+                            color: MT.champagne),
+                        onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const OrderHistoryScreen(
+                                  isSeller: false)),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 Padding(
@@ -159,14 +178,19 @@ class _BuyerOrdersViewState extends State<BuyerOrdersView> {
   }
 
   Widget _card(BuildContext context, OrderModel order) {
-    final canRate = order.status == OrderStatus.completed && !order.ratedByBuyer;
+    final canRate = RatingFlow.canRate(order, isSeller: false);
     return BuyerOrderCard(
       key: ValueKey(order.id),
       order: order,
       onOpen: () => _openDetail(context, order),
       onChat: () =>
           openBuyerOrderChat(context, order, context.read<UserProvider>().uid),
-      onRate: canRate ? () => _rate(context, order) : null,
+      onRate: canRate
+          ? () async {
+              await RatingFlow.rate(context, order, isSeller: false);
+              if (mounted) setState(() {});
+            }
+          : null,
     );
   }
 
@@ -175,34 +199,6 @@ class _BuyerOrdersViewState extends State<BuyerOrdersView> {
       context,
       MaterialPageRoute(builder: (_) => BuyerOrderDetailView(order: order)),
     );
-  }
-
-  Future<void> _rate(BuildContext context, OrderModel order) async {
-    final currentUid = context.read<UserProvider>().uid;
-    final provider = context.read<OrderProvider>();
-    final result = await showDialog<_RatingResult>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _RatingDialog(sellerName: buyerOrderSellerName(order)),
-    );
-    if (result == null) return;
-
-    try {
-      await provider.saveRating(
-        orderId: order.id,
-        ratedUserId: order.sellerId,
-        raterId: currentUid,
-        rating: result.rating,
-        isBuyerRating: true,
-        reviewText: result.review,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(this.context).showSnackBar(
-        const SnackBar(content: Text('Thanks — your rating was submitted.')),
-      );
-    } catch (_) {
-      // Rating is optional; a failure here must not interrupt the buyer.
-    }
   }
 }
 
@@ -474,129 +470,3 @@ class _SkeletonCard extends StatelessWidget {
   }
 }
 
-// ── Rating ────────────────────────────────────────────────────────────────
-
-class _RatingResult {
-  final double rating;
-  final String review;
-  const _RatingResult(this.rating, this.review);
-}
-
-class _RatingDialog extends StatefulWidget {
-  final String sellerName;
-  const _RatingDialog({required this.sellerName});
-
-  @override
-  State<_RatingDialog> createState() => _RatingDialogState();
-}
-
-class _RatingDialogState extends State<_RatingDialog> {
-  final TextEditingController _review = TextEditingController();
-  int _rating = 0;
-
-  static const _labels = ['', 'Poor', 'Fair', 'Good', 'Great', 'Excellent'];
-
-  @override
-  void dispose() {
-    _review.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
-      title: Column(
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: MT.champagne.withValues(alpha: 0.14),
-            ),
-            child: const Icon(Icons.star_rounded, color: MT.champagne, size: 30),
-          ),
-          const SizedBox(height: 14),
-          const Text('Rate your experience', textAlign: TextAlign.center),
-        ],
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'How was working with ${widget.sellerName}?',
-              textAlign: TextAlign.center,
-              style: MT.body.copyWith(fontSize: 14),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (var i = 1; i <= 5; i++)
-                  IconButton(
-                    tooltip: '$i star${i == 1 ? '' : 's'}',
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints.tightFor(width: 42, height: 46),
-                    iconSize: 32,
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _rating = i);
-                    },
-                    icon: Icon(
-                      _rating >= i
-                          ? Icons.star_rounded
-                          : Icons.star_outline_rounded,
-                      color: _rating >= i ? MT.champagne : MT.textSecondary,
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _rating == 0 ? 'Tap a star to rate' : _labels[_rating],
-              style: MT.label.copyWith(
-                color: _rating == 0 ? MT.textSecondary : MT.champagne,
-              ),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _review,
-              maxLines: 3,
-              textCapitalization: TextCapitalization.sentences,
-              decoration:
-                  const InputDecoration(hintText: 'Write a review (optional)'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-      actionsPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Skip'),
-        ),
-        FilledButton(
-          onPressed: _rating == 0
-              ? null
-              : () => Navigator.pop(
-                    context,
-                    _RatingResult(_rating.toDouble(), _review.text.trim()),
-                  ),
-          style: FilledButton.styleFrom(
-            backgroundColor: MT.champagne,
-            foregroundColor: MT.bg,
-            disabledBackgroundColor: MT.champagne.withValues(alpha: 0.3),
-            disabledForegroundColor: MT.bg.withValues(alpha: 0.6),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-          child: const Text('Submit rating'),
-        ),
-      ],
-    );
-  }
-}
