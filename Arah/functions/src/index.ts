@@ -126,8 +126,11 @@ export const createEscrowOrder = onRequest({ cors: true }, async (req, res) => {
 
     const platformFeeMinor = Math.round(amountMinor * 0.09);
     const sellerPayoutMinor = amountMinor - platformFeeMinor;
+    const acceptedValues = ["ACCEPTED", "accepted", "in_progress"];
     const sellerAccepted =
-      task.sellerAccepted === true || task.status === "ACCEPTED";
+      task.sellerAccepted === true ||
+      acceptedValues.includes(String(task.sellerAccepted || "")) ||
+      acceptedValues.includes(String(task.status || ""));
 
     const orderRef = db.collection("escrow_orders").doc();
     const gateway = getGatewayAdapter(currency);
@@ -770,3 +773,86 @@ export const autoReleaseEscrowOrders = onSchedule(
     );
   }
 );
+
+export const adminReleaseEscrowOrder = onCall(async (request) => {
+  const uid = request.auth?.uid;
+  if (!uid) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+
+  // Verify admin custom claim
+  const isAdmin = request.auth?.token?.admin === true;
+  if (!isAdmin) {
+    throw new HttpsError(
+      "permission-denied",
+      "Only admins can release disputed escrow orders."
+    );
+  }
+
+  const { orderId, idempotencyKey, resolutionNote } = request.data as {
+    orderId?: string;
+    idempotencyKey?: string;
+    resolutionNote?: string;
+  };
+
+  if (!orderId || !idempotencyKey) {
+    throw new HttpsError(
+      "invalid-argument",
+      "orderId and idempotencyKey are required."
+    );
+  }
+
+  const orderRef = db.collection("escrow_orders").doc(orderId);
+  const idemRef = db
+    .collection("idempotency_keys")
+    .doc(`admin_release_${idempotencyKey}`);
+
+  const result = await db.runTransaction(async (tx) => {
+    const idemSnap = await tx.get(idemRef);
+    if (idemSnap.exists) {
+      return { alreadyProcessed: true, orderId, status: "released" };
+    }
+
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists) {
+      throw new HttpsError("not-found", "Escrow order not found.");
+    }
+
+    const order = orderSnap.data()!;
+    const allowedStatuses = ["disputed", "delivered", "funded"];
+    if (!allowedStatuses.includes(order.status)) {
+      throw new HttpsError(
+        "failed-precondition",
+        `Cannot admin-release order from status: ${order.status}`
+      );
+    }
+
+    const now = admin.firestore.Timestamp.now();
+
+    tx.update(orderRef, {
+      status: "released",
+      disputeStatus: order.disputeStatus === "open" ? "resolved_released" : (order.disputeStatus || null),
+      releasedAt: now,
+      releaseReason: "admin_dispute_resolution",
+      resolutionNote: resolutionNote?.trim() || null,
+      resolvedBy: uid,
+      updatedAt: now,
+    });
+
+    tx.set(idemRef, {
+      action: "adminReleaseEscrowOrder",
+      orderId,
+      adminUid: uid,
+      createdAt: now,
+    });
+
+    return {
+      alreadyProcessed: false,
+      orderId,
+      status: "released",
+      resolvedBy: uid,
+    };
+  });
+
+  return result;
+});
