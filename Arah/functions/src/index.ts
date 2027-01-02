@@ -1,7 +1,10 @@
+import * as crypto from "crypto";
 import * as admin from "firebase-admin";
+import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onRequest } from "firebase-functions/v2/https";
 import { SandboxGatewayAdapter } from "./gateways/sandboxAdapter";
 import { PaymentGatewayAdapter } from "./gateways/types";
+import { onCall, HttpsError } from "firebase-functions/v2/https";
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -500,3 +503,270 @@ export const raiseDispute = onRequest({ cors: true }, async (req, res) => {
     res.status(err?.status ?? 500).json({ error: err?.message ?? "Internal error" });
   }
 });
+
+export const markDelivered = onCall(async (request) => {
+  const uid = request.auth?.uid;
+  if (!uid) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+
+  const { orderId, idempotencyKey, deliveryNote } = request.data as {
+    orderId?: string;
+    idempotencyKey?: string;
+    deliveryNote?: string;
+  };
+
+  if (!orderId || !idempotencyKey) {
+    throw new HttpsError(
+      "invalid-argument",
+      "orderId and idempotencyKey are required."
+    );
+  }
+
+  const orderRef = db.collection("escrow_orders").doc(orderId);
+  const idemRef = db.collection("idempotency_keys").doc(`deliver_${idempotencyKey}`);
+
+  const result = await db.runTransaction(async (tx) => {
+    const idemSnap = await tx.get(idemRef);
+    if (idemSnap.exists) {
+      return { alreadyProcessed: true, orderId, status: "delivered" };
+    }
+
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists) {
+      throw new HttpsError("not-found", "Escrow order not found.");
+    }
+
+    const order = orderSnap.data()!;
+
+    // Only the seller can mark the order as delivered
+    if (order.sellerId !== uid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only the seller can mark this order as delivered."
+      );
+    }
+
+    // Allow delivery only from valid active/funded states
+    const allowedStatuses = ["funded", "accepted", "in_progress"];
+    if (!allowedStatuses.includes(order.status)) {
+      throw new HttpsError(
+        "failed-precondition",
+        `Cannot mark delivered from status: ${order.status}`
+      );
+    }
+
+    const now = admin.firestore.Timestamp.now();
+    const autoReleaseAt = admin.firestore.Timestamp.fromMillis(
+      now.toMillis() + 48 * 60 * 60 * 1000
+    );
+
+    tx.update(orderRef, {
+      status: "delivered",
+      deliveredAt: now,
+      autoReleaseAt,
+      deliveryNote: deliveryNote?.trim() || null,
+      updatedAt: now,
+    });
+
+    tx.set(idemRef, {
+      action: "markDelivered",
+      orderId,
+      uid,
+      createdAt: now,
+    });
+
+    return {
+      alreadyProcessed: false,
+      orderId,
+      status: "delivered",
+      autoReleaseAt: autoReleaseAt.toDate().toISOString(),
+    };
+  });
+
+  return result;
+});
+
+export const paymentWebhook = onRequest(async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+
+  const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET || "";
+  const signature = req.header("x-webhook-signature") || "";
+
+  // Verify HMAC-SHA256 signature against rawBody when secret is configured
+  if (!webhookSecret) {
+    console.error("PAYMENT_WEBHOOK_SECRET is not configured.");
+    res.status(500).json({ error: "Webhook secret not configured" });
+    return;
+  }
+
+  const expectedSig = crypto
+    .createHmac("sha256", webhookSecret)
+    .update(req.rawBody)
+    .digest("hex");
+
+  const sigBuf = Buffer.from(signature, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+
+  if (
+    sigBuf.length !== expectedBuf.length ||
+    !crypto.timingSafeEqual(sigBuf, expectedBuf)
+  ) {
+    res.status(401).json({ error: "Invalid webhook signature" });
+    return;
+  }
+
+  const { eventId, eventType, orderId, paymentId, status } = req.body as {
+    eventId?: string;
+    eventType?: string;
+    orderId?: string;
+    paymentId?: string;
+    status?: string;
+  };
+
+  if (!eventId || !orderId || !eventType) {
+    res.status(400).json({ error: "eventId, orderId, and eventType are required" });
+    return;
+  }
+
+  const orderRef = db.collection("escrow_orders").doc(orderId);
+  const idemRef = db.collection("idempotency_keys").doc(`webhook_${eventId}`);
+
+  try {
+    const result = await db.runTransaction(async (tx) => {
+      const idemSnap = await tx.get(idemRef);
+      if (idemSnap.exists) {
+        return { statusCode: 200, body: { received: true, duplicate: true } };
+      }
+
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists) {
+        return { statusCode: 404, body: { error: "Escrow order not found" } };
+      }
+
+      const order = orderSnap.data()!;
+      const now = admin.firestore.Timestamp.now();
+
+      if (eventType === "payment.captured" || eventType === "payment.succeeded") {
+        if (order.status === "pending_payment" || order.status === "created") {
+          tx.update(orderRef, {
+            status: "funded",
+            paymentId: paymentId || order.paymentId || null,
+            paymentStatus: status || "captured",
+            fundedAt: now,
+            updatedAt: now,
+          });
+        }
+      } else if (eventType === "payment.failed") {
+        if (order.status === "pending_payment" || order.status === "created") {
+          tx.update(orderRef, {
+            status: "payment_failed",
+            paymentId: paymentId || order.paymentId || null,
+            paymentStatus: status || "failed",
+            updatedAt: now,
+          });
+        }
+      }
+
+      tx.set(idemRef, {
+        action: "paymentWebhook",
+        eventId,
+        eventType,
+        orderId,
+        createdAt: now,
+      });
+
+      return { statusCode: 200, body: { received: true, duplicate: false } };
+    });
+
+    res.status(result.statusCode).json(result.body);
+  } catch (err) {
+    console.error("paymentWebhook error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+export const autoReleaseEscrowOrders = onSchedule(
+  { schedule: "every 1 hours", timeZone: "UTC" },
+  async () => {
+    const now = admin.firestore.Timestamp.now();
+
+    const dueSnap = await db
+      .collection("escrow_orders")
+      .where("status", "==", "delivered")
+      .where("autoReleaseAt", "<=", now)
+      .limit(50)
+      .get();
+
+    if (dueSnap.empty) {
+      console.log("autoReleaseEscrowOrders: no eligible orders.");
+      return;
+    }
+
+    let releasedCount = 0;
+
+    for (const orderDoc of dueSnap.docs) {
+      const orderId = orderDoc.id;
+      const orderRef = orderDoc.ref;
+      const idemRef = db
+        .collection("idempotency_keys")
+        .doc(`auto_release_${orderId}`);
+
+      try {
+        const didRelease = await db.runTransaction(async (tx) => {
+          const idemSnap = await tx.get(idemRef);
+          if (idemSnap.exists) {
+            return false;
+          }
+
+          const freshSnap = await tx.get(orderRef);
+          if (!freshSnap.exists) {
+            return false;
+          }
+
+          const order = freshSnap.data()!;
+          if (
+            order.status !== "delivered" ||
+            order.disputeStatus === "open" ||
+            !order.autoReleaseAt ||
+            order.autoReleaseAt.toMillis() > now.toMillis()
+          ) {
+            return false;
+          }
+
+          const releaseTime = admin.firestore.Timestamp.now();
+
+          tx.update(orderRef, {
+            status: "released",
+            releasedAt: releaseTime,
+            releaseReason: "auto_release_48h",
+            updatedAt: releaseTime,
+          });
+
+          tx.set(idemRef, {
+            action: "autoReleaseEscrowOrders",
+            orderId,
+            sellerId: order.sellerId || null,
+            buyerId: order.buyerId || null,
+            createdAt: releaseTime,
+          });
+
+          return true;
+        });
+
+        if (didRelease) {
+          releasedCount += 1;
+        }
+      } catch (err) {
+        console.error(`autoReleaseEscrowOrders failed for ${orderId}:`, err);
+      }
+    }
+
+    console.log(
+      `autoReleaseEscrowOrders completed: released ${releasedCount}/${dueSnap.size} orders.`
+    );
+  }
+);
